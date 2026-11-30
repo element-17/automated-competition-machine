@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-ssr/
+.test-sandbox/
+src-tauri/target/
+src-tauri/gen/
+*.local
+*.log

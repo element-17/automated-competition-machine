@@ -1,0 +1,36 @@
+# 远端单向自动同步工作流模板：main -> desktop（绝不反向同步到 main）
+# 注意：GitHub Actions 仅当此文件位于 `main` 分支的 `.github/workflows/sync-main-to-desktop.yml` 时，
+# 才会在每次 push 到 `main` 时自动触发。若希望启用云端全自动同步，可将本文件复制到 main 分支的
+# `.github/workflows/sync-main-to-desktop.yml`（仅该工作流文件，不包含任何 desktop 业务代码）。
+name: Sync main to desktop (one-way)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-main-to-desktop
+  cancel-in-progress: false
+
+jobs:
+  sync-to-desktop:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout desktop branch
+        uses: actions/checkout@v4
+        with:
+          ref: desktop
+          fetch-depth: 0
+
+      - name: Fetch and merge main into desktop
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main:refs/remotes/origin/main
+          git merge origin/main --no-edit -m "chore(sync): auto-merge main into desktop"
+          git push origin desktop:desktop
