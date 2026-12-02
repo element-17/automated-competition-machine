@@ -214,7 +214,7 @@ export function validateWork(
 ): string[] {
   const issues: string[] = [];
   if (work.kind === "text" && work.text) {
-    // 禁止在正文里编造不存在的 Markdown 图片链接（如 image_xxx.png）。
+    // 禁止在正文里编造不存在的 Markdown 图片链接（如 image_xxx.png），并拦下写成 [sim-chart-1] 的裸图片代号占位。
     if (images) {
       for (const img of markdownImageRefs(work.text)) {
         if (/^data:image\//i.test(img.ref)) continue;
@@ -222,6 +222,19 @@ export function validateWork(
           issues.push(
             `正文引用了不存在的图片 ${img.ref}；只能引用已生成图片（${Object.keys(images).join("、") || "当前无可用图片"}）或改用 mermaid/chart 代码块绘制图示，不得虚构图片链接`,
           );
+      }
+      const withoutCodeOrMdImg = work.text
+        .replace(/```[\s\S]*?```/g, "")
+        .replace(/!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "");
+      for (const ref of Object.keys(images)) {
+        const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const bareBracket = new RegExp(`\\[${escaped}\\]`);
+        const bareToken = new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`);
+        if (bareBracket.test(withoutCodeOrMdImg) || bareToken.test(withoutCodeOrMdImg)) {
+          issues.push(
+            `正文出现了未渲染的图片内部代号「${ref}」（如 [${ref}]）；请改用标准 Markdown 图片语法 \`![图题](${ref})\` 嵌入图片，并在正文中改用“如图1所示”等自然语言指代`,
+          );
+        }
       }
     }
     // 校验内嵌 chart 代码块的 JSON 合法性。
@@ -334,107 +347,257 @@ export function validateWork(
 /* ---------- LaTeX 数学与行内富文本处理 ---------- */
 
 const latexSymbols: [RegExp, string][] = [
-  [/\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}/g, "$1"],
-  [/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1)/($2)"],
-  [/\\sqrt\{([^{}]+)\}/g, "√($1)"],
-  [/\\leq|\\le\b/g, "≤"],
-  [/\\geq|\\ge\b/g, "≥"],
-  [/\\neq|\\ne\b/g, "≠"],
-  [/\\approx\b/g, "≈"],
-  [/\\equiv\b/g, "≡"],
-  [/\\sim\b/g, "∼"],
-  [/\\times\b/g, "×"],
-  [/\\cdot\b/g, "·"],
-  [/\\pm\b/g, "±"],
-  [/\\mp\b/g, "∓"],
-  [/\\div\b/g, "÷"],
-  [/\\infty\b/g, "∞"],
-  [/\\degree|\\circ\b/g, "°"],
-  [/\\rightarrow|\\to\b/g, "→"],
-  [/\\leftarrow\b/g, "←"],
-  [/\\Rightarrow\b/g, "⇒"],
-  [/\\sum\b/g, "∑"],
-  [/\\prod\b/g, "∏"],
-  [/\\int\b/g, "∫"],
-  [/\\partial\b/g, "∂"],
-  [/\\nabla\b/g, "∇"],
-  [/\\forall\b/g, "∀"],
-  [/\\exists\b/g, "∃"],
-  [/\\in\b/g, "∈"],
-  [/\\subset\b/g, "⊂"],
-  [/\\Delta\b/g, "Δ"],
-  [/\\Sigma\b/g, "Σ"],
-  [/\\Omega\b/g, "Ω"],
-  [/\\Theta\b/g, "Θ"],
-  [/\\Lambda\b/g, "Λ"],
-  [/\\Phi\b/g, "Φ"],
-  [/\\Psi\b/g, "Ψ"],
-  [/\\alpha\b/g, "α"],
-  [/\\beta\b/g, "β"],
-  [/\\gamma\b/g, "γ"],
-  [/\\delta\b/g, "δ"],
-  [/\\varepsilon|\\epsilon\b/g, "ε"],
-  [/\\zeta\b/g, "ζ"],
-  [/\\eta\b/g, "η"],
-  [/\\theta\b/g, "θ"],
-  [/\\lambda\b/g, "λ"],
-  [/\\mu\b/g, "μ"],
-  [/\\nu\b/g, "ν"],
-  [/\\pi\b/g, "π"],
-  [/\\rho\b/g, "ρ"],
-  [/\\sigma\b/g, "σ"],
-  [/\\tau\b/g, "τ"],
-  [/\\phi|\\varphi\b/g, "φ"],
-  [/\\chi\b/g, "χ"],
-  [/\\psi\b/g, "ψ"],
-  [/\\omega\b/g, "ω"],
+  // 常见温度单位 ^\circ C / ^{\circ}C → ℃
+  [/\^\{\s*\\(?:circ|degree)\s*\}\s*C|\^\\(?:circ|degree)\s*C|\^°\s*C/g, "℃"],
+  [/\\(?:leq|le)(?![A-Za-z])/g, "≤"],
+  [/\\(?:geq|ge)(?![A-Za-z])/g, "≥"],
+  [/\\(?:neq|ne)(?![A-Za-z])/g, "≠"],
+  [/\\approx(?![A-Za-z])/g, "≈"],
+  [/\\equiv(?![A-Za-z])/g, "≡"],
+  [/\\simeq(?![A-Za-z])/g, "≃"],
+  [/\\cong(?![A-Za-z])/g, "≅"],
+  [/\\propto(?![A-Za-z])/g, "∝"],
+  [/\\sim(?![A-Za-z])/g, "∼"],
+  [/\\ll(?![A-Za-z])/g, "≪"],
+  [/\\gg(?![A-Za-z])/g, "≫"],
+  [/\\times(?![A-Za-z])/g, "×"],
+  [/\\cdot(?![A-Za-z])/g, "·"],
+  [/\\pm(?![A-Za-z])/g, "±"],
+  [/\\mp(?![A-Za-z])/g, "∓"],
+  [/\\div(?![A-Za-z])/g, "÷"],
+  [/\\infty(?![A-Za-z])/g, "∞"],
+  [/\\(?:degree|circ)(?![A-Za-z])/g, "°"],
+  [/\\(?:leftrightarrow|iff)(?![A-Za-z])/g, "↔"],
+  [/\\Leftrightarrow(?![A-Za-z])/g, "⇔"],
+  [/\\(?:rightarrow|to|mapsto)(?![A-Za-z])/g, "→"],
+  [/\\leftarrow(?![A-Za-z])/g, "←"],
+  [/\\(?:Rightarrow|implies)(?![A-Za-z])/g, "⇒"],
+  [/\\(?:cdots|ldots|dots)(?![A-Za-z])/g, "…"],
+  [/\\sum(?![A-Za-z])/g, "∑"],
+  [/\\prod(?![A-Za-z])/g, "∏"],
+  [/\\oint(?![A-Za-z])/g, "∮"],
+  [/\\iint(?![A-Za-z])/g, "∬"],
+  [/\\int(?![A-Za-z])/g, "∫"],
+  [/\\partial(?![A-Za-z])/g, "∂"],
+  [/\\nabla(?![A-Za-z])/g, "∇"],
+  [/\\forall(?![A-Za-z])/g, "∀"],
+  [/\\exists(?![A-Za-z])/g, "∃"],
+  [/\\in(?![A-Za-z])/g, "∈"],
+  [/\\notin(?![A-Za-z])/g, "∉"],
+  [/\\subseteq(?![A-Za-z])/g, "⊆"],
+  [/\\subset(?![A-Za-z])/g, "⊂"],
+  [/\\cup(?![A-Za-z])/g, "∪"],
+  [/\\cap(?![A-Za-z])/g, "∩"],
+  [/\\emptyset(?![A-Za-z])/g, "∅"],
+  [/\\perp(?![A-Za-z])/g, "⊥"],
+  [/\\parallel(?![A-Za-z])/g, "∥"],
+  [/\\angle(?![A-Za-z])/g, "∠"],
+  [/\\ell(?![A-Za-z])/g, "ℓ"],
+  [/\\Gamma(?![A-Za-z])/g, "Γ"],
+  [/\\Delta(?![A-Za-z])/g, "Δ"],
+  [/\\Sigma(?![A-Za-z])/g, "Σ"],
+  [/\\Omega(?![A-Za-z])/g, "Ω"],
+  [/\\Theta(?![A-Za-z])/g, "Θ"],
+  [/\\Lambda(?![A-Za-z])/g, "Λ"],
+  [/\\Pi(?![A-Za-z])/g, "Π"],
+  [/\\Phi(?![A-Za-z])/g, "Φ"],
+  [/\\Psi(?![A-Za-z])/g, "Ψ"],
+  [/\\alpha(?![A-Za-z])/g, "α"],
+  [/\\beta(?![A-Za-z])/g, "β"],
+  [/\\gamma(?![A-Za-z])/g, "γ"],
+  [/\\delta(?![A-Za-z])/g, "δ"],
+  [/\\(?:varepsilon|epsilon)(?![A-Za-z])/g, "ε"],
+  [/\\zeta(?![A-Za-z])/g, "ζ"],
+  [/\\eta(?![A-Za-z])/g, "η"],
+  [/\\(?:vartheta|theta)(?![A-Za-z])/g, "θ"],
+  [/\\iota(?![A-Za-z])/g, "ι"],
+  [/\\kappa(?![A-Za-z])/g, "κ"],
+  [/\\lambda(?![A-Za-z])/g, "λ"],
+  [/\\mu(?![A-Za-z])/g, "μ"],
+  [/\\nu(?![A-Za-z])/g, "ν"],
+  [/\\xi(?![A-Za-z])/g, "ξ"],
+  [/\\pi(?![A-Za-z])/g, "π"],
+  [/\\(?:varrho|rho)(?![A-Za-z])/g, "ρ"],
+  [/\\(?:varsigma|sigma)(?![A-Za-z])/g, "σ"],
+  [/\\tau(?![A-Za-z])/g, "τ"],
+  [/\\upsilon(?![A-Za-z])/g, "υ"],
+  [/\\(?:varphi|phi)(?![A-Za-z])/g, "φ"],
+  [/\\chi(?![A-Za-z])/g, "χ"],
+  [/\\psi(?![A-Za-z])/g, "ψ"],
+  [/\\omega(?![A-Za-z])/g, "ω"],
+  [/\\(exp|lim|log|ln|lg|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|max|min|sup|inf|arg|det|dim|ker|deg|gcd|Pr)(?![A-Za-z])/g, "$1"],
+  [/\\(?:big|Big|bigg|Bigg|left|right)(?![A-Za-z])/g, ""],
+  [/\\q?quad(?![A-Za-z])/g, " "],
   [/\\[,;:! ]/g, " "],
-  [/\\left|\\right/g, ""],
-  [/\\%/g, "%"],
+  [/\\\|/g, "‖"],
+  [/\\([{}%$&_#])/g, "$1"],
 ];
+
+/** 读取从 start（必须是 '{'）开始的配对大括号内容，支持任意嵌套层数。 */
+function readBraceGroup(s: string, start: number): { content: string; end: number } | undefined {
+  if (s[start] !== "{") return undefined;
+  let depth = 0;
+  for (let i = start; i < s.length; i++) {
+    const ch = s[i]!;
+    if (ch === "\\" && i + 1 < s.length) {
+      i++;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return { content: s.slice(start + 1, i), end: i + 1 };
+    }
+  }
+  return undefined;
+}
+
+/** 展开带任意嵌套大括号的 LaTeX 宏命令（如 \frac{t}{\tau_{rise}}、\mathrm{s^{-1}}、\sqrt{...}、\dot{d}）。 */
+function expandBalancedLatex(input: string): string {
+  const twoArg = /^(?:\\(?:frac|dfrac|tfrac)|\x0crac)(?![A-Za-z])/;
+  const sqrtCmd = /^\\sqrt(?:\[[^\]]*\])?(?![A-Za-z])/;
+  const ddotCmd = /^\\ddot(?![A-Za-z])/;
+  const dotCmd = /^\\dot(?![A-Za-z])/;
+  const oneArg =
+    /^\\(?:text|textrm|textbf|textit|mathrm|mathbf|mathit|boldsymbol|mathbfit|mathcal|mathbb|mathsf|mathtt|operatorname|vec|hat|bar|tilde|overline|underline|boxed)(?![A-Za-z])/;
+  let out = "";
+  let i = 0;
+  while (i < input.length) {
+    const rest = input.slice(i);
+    const m2 = twoArg.exec(rest);
+    if (m2) {
+      let p = i + m2[0].length;
+      while (p < input.length && /\s/.test(input[p]!)) p++;
+      const g1 = readBraceGroup(input, p);
+      if (g1) {
+        let p2 = g1.end;
+        while (p2 < input.length && /\s/.test(input[p2]!)) p2++;
+        const g2 = readBraceGroup(input, p2);
+        if (g2) {
+          out += `(${expandBalancedLatex(g1.content)})/(${expandBalancedLatex(g2.content)})`;
+          i = g2.end;
+          continue;
+        }
+      }
+    }
+    const ms = sqrtCmd.exec(rest);
+    if (ms) {
+      let p = i + ms[0].length;
+      while (p < input.length && /\s/.test(input[p]!)) p++;
+      const g = readBraceGroup(input, p);
+      if (g) {
+        out += `√(${expandBalancedLatex(g.content)})`;
+        i = g.end;
+        continue;
+      }
+    }
+    const mdd = ddotCmd.exec(rest);
+    if (mdd) {
+      let p = i + mdd[0].length;
+      while (p < input.length && /\s/.test(input[p]!)) p++;
+      const g = readBraceGroup(input, p);
+      if (g) {
+        out += `${expandBalancedLatex(g.content)}''`;
+        i = g.end;
+        continue;
+      }
+    }
+    const md = dotCmd.exec(rest);
+    if (md) {
+      let p = i + md[0].length;
+      while (p < input.length && /\s/.test(input[p]!)) p++;
+      const g = readBraceGroup(input, p);
+      if (g) {
+        out += `${expandBalancedLatex(g.content)}'`;
+        i = g.end;
+        continue;
+      }
+    }
+    const m1 = oneArg.exec(rest);
+    if (m1) {
+      let p = i + m1[0].length;
+      while (p < input.length && /\s/.test(input[p]!)) p++;
+      const g = readBraceGroup(input, p);
+      if (g) {
+        out += expandBalancedLatex(g.content);
+        i = g.end;
+        continue;
+      }
+    }
+    out += input[i]!;
+    i++;
+  }
+  return out;
+}
 
 /** 把 LaTeX 数学表达式转为可读符号，保留 _{x}/^{x} 供上下标渲染。 */
 export function normalizeMathText(expr: string): string {
   let s = expr.trim();
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
+    // 先替换希腊字母与符号（避免 \mu\text{m} 先拆 \text 变成 \mum 导致 \mu 边界失效），再展开带嵌套大括号的宏
     for (const [re, rep] of latexSymbols) s = s.replace(re, rep);
+    s = expandBalancedLatex(s);
   }
+  for (const [re, rep] of latexSymbols) s = s.replace(re, rep);
   return s
-    .replace(/([ΔΣΩαβγδεζηθλμπρστφχω])\s+([A-Za-z])/g, "$1$2")
+    .replace(/\\(?:begin|end)\{[^}]*\}/g, " ")
+    .replace(/\\\\/g, " ; ")
+    .replace(/([ΔΣΩαβγδεζηθλμπρστφχωℓ])\s+([A-Za-z])/g, "$1$2")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
 
+function cleanScriptContent(s: string): string {
+  return s.replace(/[_^]\{([^{}]+)\}/g, "$1").replace(/[_^]([A-Za-z0-9Α-Ωα-ω+\-]+)/g, "$1");
+}
+
 function mathRuns(expr: string, base: { font?: string; size?: number; bold?: boolean }): TextRun[] {
   const clean = normalizeMathText(expr);
+  // 数学符号与希腊字母使用比例数学字体 Cambria Math（中文仍回落正文字体），避免宋体全角符号间距过散/错位
+  const mathFont = {
+    ascii: "Cambria Math",
+    hAnsi: "Cambria Math",
+    cs: "Cambria Math",
+    eastAsia: base.font || "宋体",
+  };
+  const runStyle = { ...base, font: mathFont };
   const out: TextRun[] = [];
-  const re = /_\{([^{}]+)\}|\^\{([^{}]+)\}|_([A-Za-z0-9α-ωΔΩ])|\^([A-Za-z0-9°+\-])/g;
+  const re = /_\{([^{}]+)\}|\^\{([^{}]+)\}|_([A-Za-z0-9Α-Ωα-ω∞ℓ∂∇])|\^([A-Za-z0-9Α-Ωα-ω°∞*+\-′'])/g;
   let last = 0;
   for (const m of clean.matchAll(re)) {
     if (m.index! > last)
-      out.push(new TextRun({ text: clean.slice(last, m.index!), ...base }));
+      out.push(new TextRun({ text: clean.slice(last, m.index!), ...runStyle }));
     const sub = m[1] || m[3];
     const sup = m[2] || m[4];
-    if (sub) out.push(new TextRun({ text: sub, ...base, subScript: true }));
-    else if (sup) out.push(new TextRun({ text: sup, ...base, superScript: true }));
+    if (sub) out.push(new TextRun({ text: cleanScriptContent(sub), ...runStyle, subScript: true }));
+    else if (sup) out.push(new TextRun({ text: cleanScriptContent(sup), ...runStyle, superScript: true }));
     last = m.index! + m[0].length;
   }
   if (last < clean.length)
-    out.push(new TextRun({ text: clean.slice(last), ...base }));
+    out.push(new TextRun({ text: clean.slice(last), ...runStyle }));
   return out;
 }
 
-/** 行内 **加粗**、*斜体*、`代码`、$公式$ 转为 Word TextRun。 */
+/** 清理裸露在普通正文里的温度/希腊字母 LaTeX 残留（如 1100^\circC）。 */
+function cleanBareLatexInProse(line: string): string {
+  return line
+    .replace(/\^\{\s*\\(?:circ|degree)\s*\}\s*C|\^\\(?:circ|degree)\s*C/g, "℃")
+    .replace(/\\(?:circ|degree)(?![A-Za-z])\s*C/g, "℃");
+}
+
+/** 行内 **加粗**、*斜体*、`代码`、$公式$ / \(公式\) / \[公式\] 转为 Word TextRun。 */
 function inlineRuns(
   line: string,
   base: { font?: string; size?: number; bold?: boolean; color?: string } = {},
 ): TextRun[] {
-  const tokenRe = /(\*\*[^*]+\*\*|\$\$[^$]+\$\$|\$[^$\n]+\$|`[^`\n]+`|\*[^*\n]+\*)/g;
+  const normalized = cleanBareLatexInProse(line);
+  const tokenRe =
+    /(\*\*[^*]+\*\*|\$\$[^$]+\$\$|\$[^$\n]+\$|\\\[(?:(?!\\\])[^\n])+\\\]|\\\((?:(?!\\\))[^\n])+\\\)|`[^`\n]+`|\*[^*\n]+\*)/g;
   const out: TextRun[] = [];
   let last = 0;
-  for (const m of line.matchAll(tokenRe)) {
+  for (const m of normalized.matchAll(tokenRe)) {
     if (m.index! > last)
-      out.push(new TextRun({ text: line.slice(last, m.index!), ...base }));
+      out.push(new TextRun({ text: normalized.slice(last, m.index!), ...base }));
     const tok = m[0];
     if (tok.startsWith("**") && tok.endsWith("**"))
       out.push(...inlineRuns(tok.slice(2, -2), { ...base, bold: true }));
@@ -442,6 +605,10 @@ function inlineRuns(
       out.push(...mathRuns(tok.slice(2, -2), base));
     else if (tok.startsWith("$") && tok.endsWith("$"))
       out.push(...mathRuns(tok.slice(1, -1), base));
+    else if (tok.startsWith("\\[") && tok.endsWith("\\]"))
+      out.push(...mathRuns(tok.slice(2, -2), base));
+    else if (tok.startsWith("\\(") && tok.endsWith("\\)"))
+      out.push(...mathRuns(tok.slice(2, -2), base));
     else if (tok.startsWith("`") && tok.endsWith("`"))
       out.push(
         new TextRun({
@@ -455,9 +622,9 @@ function inlineRuns(
       out.push(new TextRun({ text: tok.slice(1, -1), ...base, italics: true }));
     last = m.index! + tok.length;
   }
-  if (last < line.length)
-    out.push(new TextRun({ text: line.slice(last), ...base }));
-  return out.length ? out : [new TextRun({ text: line, ...base })];
+  if (last < normalized.length)
+    out.push(new TextRun({ text: normalized.slice(last), ...base }));
+  return out.length ? out : [new TextRun({ text: normalized, ...base })];
 }
 
 const isTableRow = (line: string) => /^\s*\|.+\|\s*$/.test(line);
@@ -476,16 +643,76 @@ const isSignatureLine = (line: string) =>
     line.trim(),
   );
 
-function buildDocxTable(
+async function buildDocxTable(
   headers: string[],
   rows: string[][],
   typo: Typography,
-): Table {
+  images: Record<string, string> = {},
+): Promise<Table> {
   const cols = Math.max(headers.length, ...rows.map((r) => r.length));
   const cellFont = { font: typo.bodyFont, size: Math.max(18, Math.round(typo.bodySizePt * 2) - 2) };
   const border = { style: BorderStyle.SINGLE, size: 4, color: "CBD5E1" };
   const padRow = (r: string[]) =>
     Array.from({ length: cols }, (_, i) => r[i] ?? "");
+
+  const renderCellParagraphs = async (cell: string): Promise<Paragraph[]> => {
+    const imgRe = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+    const matches = [...cell.matchAll(imgRe)];
+    if (!matches.length) {
+      return [
+        new Paragraph({
+          spacing: { line: 280, before: 0, after: 0 },
+          children: inlineRuns(cell, cellFont),
+        }),
+      ];
+    }
+    const paras: Paragraph[] = [];
+    let rest = cell;
+    for (const m of matches) {
+      const ref = m[2]!.trim();
+      const filePath = images[ref];
+      if (filePath && existsSync(filePath)) {
+        const png = await sharp(await readFile(filePath))
+          .resize({ width: 960, height: 720, fit: "inside", withoutEnlargement: true })
+          .png()
+          .toBuffer();
+        const meta = await sharp(png).metadata();
+        const maxW = cols <= 2 ? 230 : 160;
+        const maxH = 180;
+        const ow = meta.width || 600, oh = meta.height || 450;
+        const scale = Math.min(maxW / ow, maxH / oh, 1);
+        paras.push(
+          new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 40, after: 40 },
+            children: [
+              new ImageRun({
+                data: png,
+                transformation: {
+                  width: Math.max(80, Math.round(ow * scale)),
+                  height: Math.max(60, Math.round(oh * scale)),
+                },
+                type: "png",
+              }),
+            ],
+          }),
+        );
+        rest = rest.replace(m[0], "").trim();
+      }
+    }
+    if (rest) {
+      paras.push(
+        new Paragraph({
+          alignment: paras.length ? AlignmentType.CENTER : AlignmentType.LEFT,
+          spacing: { line: 280, before: 20, after: 0 },
+          children: inlineRuns(rest, cellFont),
+        }),
+      );
+    }
+    return paras.length
+      ? paras
+      : [new Paragraph({ spacing: { line: 280, before: 0, after: 0 }, children: [] })];
+  };
 
   const headerRow = new TableRow({
     tableHeader: true,
@@ -505,27 +732,27 @@ function buildDocxTable(
         }),
     ),
   });
-  const bodyRows = rows.map(
-    (row, ri) =>
-      new TableRow({
-        children: padRow(row).map(
-          (cell) =>
-            new TableCell({
-              shading:
-                ri % 2 === 1
-                  ? { type: ShadingType.CLEAR, fill: "F8FAFC" }
-                  : undefined,
-              margins: { top: 70, bottom: 70, left: 120, right: 120 },
-              borders: { top: border, bottom: border, left: border, right: border },
-              children: [
-                new Paragraph({
-                  spacing: { line: 280, before: 0, after: 0 },
-                  children: inlineRuns(cell, cellFont),
+  const bodyRows = await Promise.all(
+    rows.map(
+      async (row, ri) =>
+        new TableRow({
+          cantSplit: true,
+          children: await Promise.all(
+            padRow(row).map(
+              async (cell) =>
+                new TableCell({
+                  shading:
+                    ri % 2 === 1
+                      ? { type: ShadingType.CLEAR, fill: "F8FAFC" }
+                      : undefined,
+                  margins: { top: 70, bottom: 70, left: 120, right: 120 },
+                  borders: { top: border, bottom: border, left: border, right: border },
+                  children: await renderCellParagraphs(cell),
                 }),
-              ],
-            }),
-        ),
-      }),
+            ),
+          ),
+        }),
+    ),
   );
   return new Table({
     width: { size: 100, type: WidthType.PERCENTAGE },
@@ -544,7 +771,7 @@ async function imageBlocks(
     .png()
     .toBuffer();
   const meta = await sharp(png).metadata();
-  const maxW = 540, maxH = 420;
+  const maxW = 480, maxH = 310;
   const origW = meta.width || 800, origH = meta.height || 500;
   const scale = Math.min(maxW / origW, maxH / origH, 1);
   const w = Math.max(120, Math.round(origW * scale));
@@ -552,6 +779,7 @@ async function imageBlocks(
   const out: Paragraph[] = [
     new Paragraph({
       alignment: AlignmentType.CENTER,
+      keepNext: Boolean(caption.trim()),
       spacing: { before: 160, after: 80 },
       children: [
         new ImageRun({
@@ -612,6 +840,16 @@ export async function markdownDocxBlocks(
     HeadingLevel.HEADING_3,
   ];
 
+  // A4 版心宽约 450pt：长标题（如 19–26 汉字）按默认 22pt 易在末尾孤立折出 1–2 个字，自适应微调字号让单行居中更均衡。
+  const titleUnits = [...title.trim()].reduce(
+    (sum, ch) => sum + (/[\u2E80-\u9FFF\uFF00-\uFFEF]/.test(ch) ? 1 : 0.55),
+    0,
+  );
+  const effectiveTitlePt =
+    titleUnits > 18 && titleUnits <= 27
+      ? Math.max(16, Math.min(typo.titleSizePt, Math.floor(430 / titleUnits)))
+      : typo.titleSizePt;
+
   const out: FileChild[] = [
     new Paragraph({
       heading: HeadingLevel.TITLE,
@@ -621,7 +859,7 @@ export async function markdownDocxBlocks(
         new TextRun({
           text: title,
           font: typo.titleFont,
-          size: Math.round(typo.titleSizePt * 2),
+          size: Math.round(effectiveTitlePt * 2),
           bold: true,
           color: "111827",
         }),
@@ -630,10 +868,14 @@ export async function markdownDocxBlocks(
   ];
 
   let figCount = 0;
+  let orderedListInstance = 0;
+  let inOrderedList = false;
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const line = raw.trimEnd();
     if (!line.trim()) continue;
+    const isOrderedLine = /^\s*(\d+)\.\s+(.*)$/.test(line);
+    if (!isOrderedLine) inOrderedList = false;
 
     // 1. 围栏代码块（mermaid / chart / 普通代码）
     const fence = /^\s*```([a-z0-9_-]*)\s*$/i.exec(line);
@@ -661,9 +903,11 @@ export async function markdownDocxBlocks(
         out.push(...(await imageBlocks(png.data, spec.title, figCount, typo)));
         continue;
       }
-      for (const codeLine of buf) {
+      const keepWholeCodeBlock = buf.length <= 36;
+      for (const [ci, codeLine] of buf.entries()) {
         out.push(
           new Paragraph({
+            keepNext: keepWholeCodeBlock ? ci < buf.length - 1 : ci < Math.min(buf.length - 1, 4),
             shading: { type: ShadingType.CLEAR, fill: "F8FAFC" },
             indent: { left: 240, right: 240 },
             spacing: { line: 260, before: 20, after: 20 },
@@ -676,11 +920,24 @@ export async function markdownDocxBlocks(
       continue;
     }
 
-    // 2. 独立块级公式 $$ ... $$
-    if (/^\s*\$\$\s*$/.test(line)) {
+    // 2. 独立块级公式 $$ ... $$ 或 \[ ... \]（支持单行与多行）
+    const singleDisplayMath =
+      /^\s*\$\$(.+)\$\$\s*$/.exec(line) || /^\s*\\\[(.+)\\\]\s*$/.exec(line);
+    if (singleDisplayMath) {
+      out.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 100, after: 100, line: lineTwips },
+          children: mathRuns(singleDisplayMath[1]!, { font: typo.bodyFont, size: bodyHalfPt }),
+        }),
+      );
+      continue;
+    }
+    if (/^\s*(?:\$\$|\\\[)\s*$/.test(line)) {
+      const endRe = line.trim() === "$$" ? /^\s*\$\$\s*$/ : /^\s*\\\]\s*$/;
       const buf: string[] = [];
       let j = i + 1;
-      while (j < lines.length && !/^\s*\$\$\s*$/.test(lines[j]!)) {
+      while (j < lines.length && !endRe.test(lines[j]!)) {
         buf.push(lines[j]!);
         j++;
       }
@@ -705,7 +962,7 @@ export async function markdownDocxBlocks(
         j++;
       }
       i = j - 1;
-      out.push(buildDocxTable(headers, rows, typo));
+      out.push(await buildDocxTable(headers, rows, typo, images));
       out.push(new Paragraph({ spacing: { before: 0, after: 120 }, children: [] }));
       continue;
     }
@@ -768,12 +1025,16 @@ export async function markdownDocxBlocks(
       continue;
     }
 
-    // 8. 有序列表
+    // 8. 有序列表（每段独立列表或从 1. 重新开始时分配新 instance，防止跨章节编号顺延成 3/4/5/9/10）
     const ordered = /^\s*(\d+)\.\s+(.*)$/.exec(line);
     if (ordered) {
+      if (!inOrderedList || ordered[1] === "1") {
+        orderedListInstance++;
+        inOrderedList = true;
+      }
       out.push(
         new Paragraph({
-          numbering: { reference: "ordered-list", level: 0 },
+          numbering: { reference: "ordered-list", level: 0, instance: orderedListInstance },
           spacing: { line: lineTwips, before: beforeTwips, after: Math.max(40, afterTwips) },
           children: inlineRuns(ordered[2]!, { font: typo.bodyFont, size: bodyHalfPt }),
         }),
@@ -799,13 +1060,19 @@ export async function markdownDocxBlocks(
       continue;
     }
 
-    // 10. 正文与署名短行
+    // 10. 表题（防孤行并与下方表格保持同页）、正文与署名短行
+    const isTableCaption = /^(?:\*\*)?(?:表\s*\d+|Table\s*\d+)/i.test(line.trim());
     const sig = isSignatureLine(line);
     out.push(
       new Paragraph({
         children: inlineRuns(line.trim(), { font: typo.bodyFont, size: bodyHalfPt }),
-        ...(sig || !indentTwips ? {} : { indent: { firstLine: indentTwips } }),
-        spacing: { line: lineTwips, before: beforeTwips, after: afterTwips },
+        ...(isTableCaption ? { keepNext: true, alignment: AlignmentType.CENTER } : {}),
+        ...(sig || isTableCaption || !indentTwips ? {} : { indent: { firstLine: indentTwips } }),
+        spacing: {
+          line: lineTwips,
+          before: isTableCaption ? Math.max(120, beforeTwips) : beforeTwips,
+          after: isTableCaption ? 60 : afterTwips,
+        },
       }),
     );
   }
@@ -859,27 +1126,38 @@ const escHtml = (x: string) =>
   x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 function inlineHtml(line: string): string {
-  const tokenRe = /(\*\*[^*]+\*\*|\$\$[^$]+\$\$|\$[^$\n]+\$|`[^`\n]+`|\*[^*\n]+\*)/g;
+  const normalized = cleanBareLatexInProse(line);
+  const tokenRe =
+    /(\*\*[^*]+\*\*|\$\$[^$]+\$\$|\$[^$\n]+\$|\\\[(?:(?!\\\])[^\n])+\\\]|\\\((?:(?!\\\))[^\n])+\\\)|`[^`\n]+`|\*[^*\n]+\*)/g;
   let out = "", last = 0;
-  for (const m of line.matchAll(tokenRe)) {
-    if (m.index! > last) out += escHtml(line.slice(last, m.index!));
+  for (const m of normalized.matchAll(tokenRe)) {
+    if (m.index! > last) out += escHtml(normalized.slice(last, m.index!));
     const tok = m[0];
     if (tok.startsWith("**") && tok.endsWith("**"))
       out += `<strong>${inlineHtml(tok.slice(2, -2))}</strong>`;
-    else if (tok.startsWith("$$") || tok.startsWith("$")) {
-      const inner = normalizeMathText(tok.replace(/^\$\$?|\$\$?$/g, ""));
+    else if (
+      tok.startsWith("$$") ||
+      tok.startsWith("$") ||
+      tok.startsWith("\\[") ||
+      tok.startsWith("\\(")
+    ) {
+      const rawInner =
+        tok.startsWith("\\[") || tok.startsWith("\\(")
+          ? tok.slice(2, -2)
+          : tok.replace(/^\$\$?|\$\$?$/g, "");
+      const inner = normalizeMathText(rawInner);
       out += escHtml(inner)
-        .replace(/_\{([^{}]+)\}/g, "<sub>$1</sub>")
+        .replace(/_\{([^{}]+)\}/g, (_, s) => `<sub>${s.replace(/_([A-Za-z0-9]+)/g, "$1")}</sub>`)
         .replace(/\^\{([^{}]+)\}/g, "<sup>$1</sup>")
-        .replace(/_([A-Za-z0-9])/g, "<sub>$1</sub>")
-        .replace(/\^([A-Za-z0-9°+\-])/g, "<sup>$1</sup>");
+        .replace(/_([A-Za-z0-9Α-Ωα-ω∞ℓ∂∇])/g, "<sub>$1</sub>")
+        .replace(/\^([A-Za-z0-9Α-Ωα-ω°∞*+\-′'])/g, "<sup>$1</sup>");
     } else if (tok.startsWith("`"))
       out += `<code>${escHtml(tok.slice(1, -1))}</code>`;
     else if (tok.startsWith("*"))
       out += `<em>${escHtml(tok.slice(1, -1))}</em>`;
     last = m.index! + tok.length;
   }
-  if (last < line.length) out += escHtml(line.slice(last));
+  if (last < normalized.length) out += escHtml(normalized.slice(last));
   return out;
 }
 
@@ -932,6 +1210,21 @@ export async function markdownToHtml(
         continue;
       }
       blocks.push(`<pre><code>${escHtml(body)}</code></pre>`);
+      continue;
+    }
+    const singleDisplayMath =
+      /^\s*\$\$(.+)\$\$\s*$/.exec(line) || /^\s*\\\[(.+)\\\]\s*$/.exec(line);
+    if (singleDisplayMath) {
+      blocks.push(`<p style="text-align:center;text-indent:0">${inlineHtml(`$$${singleDisplayMath[1]!}$$`)}</p>`);
+      continue;
+    }
+    if (/^\s*(?:\$\$|\\\[)\s*$/.test(line)) {
+      const endRe = line.trim() === "$$" ? /^\s*\$\$\s*$/ : /^\s*\\\]\s*$/;
+      const buf: string[] = [];
+      let j = i + 1;
+      while (j < lines.length && !endRe.test(lines[j]!)) { buf.push(lines[j]!); j++; }
+      i = j;
+      blocks.push(`<p style="text-align:center;text-indent:0">${inlineHtml(`$$${buf.join(" ")}$$`)}</p>`);
       continue;
     }
     if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1]!)) {
@@ -1044,7 +1337,7 @@ async function buildDocxBuffer(
               format: LevelFormat.DECIMAL,
               text: "%1.",
               alignment: AlignmentType.START,
-              style: { paragraph: { indent: { left: 540, hanging: 260 } } },
+              style: { paragraph: { indent: { left: 600, hanging: 340 } } },
             },
           ],
         },

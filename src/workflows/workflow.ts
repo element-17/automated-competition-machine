@@ -125,10 +125,11 @@ export function researchGraph(
           /* 浏览器附件补抓失败不阻断常规搜索与规则分析 */
         }
       }
+      const collectTitle = cleanSearchTitle(c.title);
       const queries = [
-        `${c.title} 比赛 通知 规程 参赛要求`,
-        `${c.title} 往届 获奖名单 作品`,
-        `${c.title} 获奖作品 展示 作者 学校`,
+        `${collectTitle} 比赛 通知 规程 参赛要求`,
+        `${collectTitle} 往届 获奖名单 作品`,
+        `${collectTitle} 获奖作品 展示 作者 学校`,
       ];
       const results = await Promise.all(
         queries.map((q) => searchLogged(store, gateway, s.competitionId, q)),

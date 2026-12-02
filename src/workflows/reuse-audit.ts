@@ -24,14 +24,18 @@ export type ReuseAuditRecord = {
   report: TextReuseReport;
 };
 
+const TEXT_REUSE_EXTS = new Set([".txt", ".md", ".docx", ".pdf", ".xlsx", ".pptx"]);
+
 async function contained(root: string, path: string): Promise<string> {
   const [base, actual] = await Promise.all([realpath(root), realpath(path)]);
   const local = relative(base, actual);
   if (!local || local.startsWith("..") || isAbsolute(local))
     throw Error("复用检查拒绝任务目录外的文件");
   const info = await stat(actual);
-  if (!info.isFile() || info.size > 15_000_000)
-    throw Error("复用检查文件不是普通文件或超过15MB");
+  const ext = extname(actual).toLowerCase();
+  const limit = TEXT_REUSE_EXTS.has(ext) ? 15_000_000 : 80_000_000;
+  if (!info.isFile() || info.size > limit)
+    throw Error(`复用检查文件不是普通文件或超过${Math.round(limit / 1_000_000)}MB`);
   return actual;
 }
 

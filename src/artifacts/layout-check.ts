@@ -10,7 +10,11 @@ import { extname, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { ModelGateway } from "../core/types.js";
-import { parseJSON } from "../core/gateway.js";
+import {
+  EmptyModelResponseError,
+  IncompleteModelResponseError,
+  parseJSON,
+} from "../core/gateway.js";
 import { isJobControlError } from "../core/job-control.js";
 import { budgetError } from "../workflows/shared.js";
 import { renderers, textCoverage, type RenderedDoc } from "./doc-render.js";
@@ -22,9 +26,20 @@ const Criterion = z.object({
   status: z.enum(["passed", "failed", "unverified", "not_applicable"]),
   evidence: z.string(),
 });
+const CoercedString = z.preprocess((v) => {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const parts = Object.values(v)
+      .filter((x) => typeof x === "string" || typeof x === "number")
+      .map((x) => String(x).trim())
+      .filter(Boolean);
+    if (parts.length) return parts.join("：");
+  }
+  return v;
+}, z.string());
 const Layout = z.object({
-  issues: z.array(z.string()),
-  suggestions: z.array(z.string()),
+  issues: z.array(CoercedString),
+  suggestions: z.array(CoercedString),
   criteria: z.array(Criterion).optional(),
 });
 export type LayoutReport = {
@@ -97,7 +112,7 @@ async function shot(file: string, page: number, out: string): Promise<boolean> {
 
 const docxRubric = `任务：排版审查。现在看到的是 Word/PDF 文档渲染后的真实页面（长文档会分页，看到的是其中一页）。只指出肉眼可见、会影响阅读的版面缺陷：Markdown 表格符号（竖线、横线）被当成普通文字显示而没有变成表格；单独成行的分隔线或代码围栏符号；星号、井号、美元符公式或图片 Markdown 链接（![...](...)）等未转换的标记；标题层级在字号和缩进上明显不连贯；文字溢出页面边界、元素互相重叠或在页面中间被裁掉；声明了图题或图片展示区却缺失实际图像、图片位置错乱或没有图题；同类元素样式明显不统一。
 
-分页可以断在句子中间：某一页最后一行停在半句、下一页接着写是正常现象，不是缺陷，也不要据此判断内容被截断；全文文字是否完整由程序逐字比对，不需要你判断。只检查这一页上实际可见的问题：文字被裁切、重叠、异常的大片空白或空页。最后一页内容较少、下方留白是正常的。
+分页可以断在句子中间：某一页最后一行停在半句、下一页接着写是正常现象，不是缺陷，也不要据此判断内容被截断；此外，为避免把整幅插图或表格拆断跨页，Word/PDF 自动把整幅图或表格顺延到下一页而在本页底部留出三分之一左右的空白，也属于正常分页现象而非缺陷；全文文字是否完整由程序逐字比对，不需要你判断。只检查这一页上实际可见的问题：文字被裁切、重叠、整页无内容空页或明显错误的强制分页。最后一页内容较少、下方留白是正常的。
 
 不评价内容质量，不因措辞、标点或个人偏好提意见。每条写清楚现象和改法，最多 5 条，没有缺陷时 issues 为空数组。只输出 JSON {"issues":["阻塞版面缺陷"],"suggestions":["可选改进"]}。`;
 const pptxRubric = `任务：幻灯片版面审查。现在看到的是 PPT 渲染后的真实一页。只指出肉眼可见、会影响观感的版面缺陷：文字溢出页面或文本框、文字互相重叠、文字与图片重叠遮挡；元素明显越界或被裁掉；同一页字号、颜色、对齐混乱；标题缺失或每页位置不一致；图片拉伸变形、模糊或占位失败；整页几乎空白或文字小到看不清。不评价内容观点和措辞。每条写清楚现象和改法，最多 5 条，没有缺陷时 issues 为空数组。只输出 JSON {"issues":["阻塞版面缺陷"],"suggestions":["可选改进"]}。`;
@@ -245,9 +260,18 @@ export async function checkLayout(
           return { page, value: await callAndParse(basePrompt) };
         } catch (firstErr) {
           if (isJobControlError(firstErr) || budgetError(firstErr)) throw firstErr;
-          if (!(firstErr instanceof SyntaxError || firstErr instanceof z.ZodError)) throw firstErr;
-          // 单页偶发 JSON 格式异常时定向重试一次，避免 1/20 页波动浪费整份长文档审查。
-          const retryPrompt = `${basePrompt}\n\n上次返回格式不符合要求，请严格只输出一个 JSON 对象（不要输出数组或额外文字）：{"issues":[],"suggestions":[]${requested.length ? ',"criteria":[{"criterion":0,"status":"passed","evidence":"本页具体视觉依据"}]' : ""}}`;
+          if (firstErr instanceof IncompleteModelResponseError && firstErr.reason === "refused")
+            throw firstErr;
+          // 单页偶发 JSON 异常、输出截断或中转站并发瞬时报错（如 404/5xx）时退避后定向重试一次，避免 1/N 页波动浪费整份长文档审查。
+          const isFormatOrTrunc =
+            firstErr instanceof SyntaxError ||
+            firstErr instanceof z.ZodError ||
+            firstErr instanceof EmptyModelResponseError ||
+            firstErr instanceof IncompleteModelResponseError;
+          if (!isFormatOrTrunc) await new Promise((r) => setTimeout(r, 3000));
+          const retryPrompt = isFormatOrTrunc
+            ? `${basePrompt}\n\n上次返回不完整或格式不符合要求，请精简描述（每条不超过 60 字），严格只输出一个 JSON 对象：{"issues":[],"suggestions":[]${requested.length ? ',"criteria":[{"criterion":0,"status":"passed","evidence":"简短视觉依据"}]' : ""}}`
+            : basePrompt;
           return { page, value: await callAndParse(retryPrompt) };
         }
       } catch (e) {
@@ -257,16 +281,28 @@ export async function checkLayout(
     };
 
     const pageResults: Awaited<ReturnType<typeof inspectOne>>[] = new Array(pagesToCheck.length);
-    const concurrency = pagesToCheck.length >= 6 ? 4 : 1;
+    const concurrency = pagesToCheck.length >= 4 ? 2 : 1;
     let cursor = 0;
     let fatalErr: unknown = null;
+    let consecutiveUpstreamFailures = 0;
     await Promise.all(
       Array.from({ length: Math.min(concurrency, pagesToCheck.length) }, async () => {
         while (!fatalErr) {
           const idx = cursor++;
           if (idx >= pagesToCheck.length) break;
           try {
-            pageResults[idx] = await inspectOne(pagesToCheck[idx]!);
+            const res = await inspectOne(pagesToCheck[idx]!);
+            pageResults[idx] = res;
+            if ("error" in res && res.error && /调用失败/.test(res.error)) {
+              consecutiveUpstreamFailures++;
+              // 连续 2 页均因上游 API/额度异常失败时立即熔断，避免把整份 10+ 页全部空耗预算
+              if (consecutiveUpstreamFailures >= 2) {
+                fatalErr = Error(res.error);
+                break;
+              }
+            } else {
+              consecutiveUpstreamFailures = 0;
+            }
           } catch (e) {
             fatalErr = e;
             break;

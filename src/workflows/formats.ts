@@ -38,6 +38,8 @@ export function cleanSearchTitle(raw: string): string {
     .replace(/【[^】]{2,24}】\s*/g, "")
     .replace(/\s+一、[\s\S]*$/, "")
     .replace(/\s*[（(]一[）)][\s\S]*$/, "")
+    .replace(/\s*[—–]+\s*/g, " ")
+    .replace(/(?:参赛简章|征集通知|报名通知|竞赛通知|活动通知|工作通知)(?:[（(][^）)]{1,16}[）)])?$/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return (cleaned || raw.trim()).slice(0, 60);

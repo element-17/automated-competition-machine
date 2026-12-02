@@ -10,6 +10,7 @@ import {
  */
 import {
   mkdir,
+  readdir,
   writeFile,
   readFile,
   rename,
@@ -145,8 +146,12 @@ const Original = z.object({
 });
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-/** 预算耗尽或模型接口失败时中止任务，保留检查点，修复后可恢复；其余错误在任务内处理。 */
-const fatal = (m: string) => /预算|上限|调用失败/.test(errorHead(m));
+/** 预算耗尽、模型接口失败或编码运行时明确返回 401/403/404 模型不可用时中止任务，保留检查点，修复后可恢复；其余错误在任务内处理。 */
+const fatal = (m: string) =>
+  /预算|上限|调用失败/.test(errorHead(m)) ||
+  /(?:Codex|OpenCode|Claude Code)\s*Agent\s*失败.*(?:status\s*(?:401|403|404)|not supported|unauthorized|invalid_api_key|model_not_found)/i.test(
+    m,
+  );
 class Blocked extends Error {
   detail?: { draftPath?: string };
 }
@@ -413,7 +418,17 @@ function requiredChecks(task: PlanTask, criterion: string): CheckKind[] {
   const checks: CheckKind[] = [];
   if (task.kind === "software" && /点击|输入|提交|搜索|筛选|切换|选择|排序|删除|添加|计数|交互|功能|识别|登录|保存|导出|导入|上传|下载|刷新|持久|按钮|离线|click|input|submit|search|filter|toggle|persist/i.test(criterion))
     checks.push("interaction");
-  if (/视觉|布局|排版|配色|字号|对比度|溢出|重叠|清晰|美观|构图|画面|响应式|移动端|visual|layout|contrast/i.test(criterion))
+  // 文档/翻译类作品的正文经常在阐述“视觉语法/视觉逻辑/移动端展陈方案”，不应因出现“视觉/画面/移动端”等题材词就强行交给逐页版面视觉审查；
+  // 只有真正约束文档排版/版面/字号/配色/清晰度的标准才强制 visual；图片/PPT/软件类则保留完整视觉关键词触发。
+  const docVisualRe =
+    /布局|排版|版面|配色|字号|对比度|溢出|重叠|(?:图像|图片|渲染|文字|字迹|图表|图形|版面|布局)清晰|清晰无重叠|美观|layout|contrast/i;
+  const fullVisualRe =
+    /视觉|布局|排版|配色|字号|对比度|溢出|重叠|(?:画面|图像|图片|主体|渲染|视觉|文字|字迹|图表|图形|显示|成像|版面|布局)清晰|清晰无重叠|美观|构图|画面|响应式|移动端|visual|layout|contrast/i;
+  if (
+    task.kind === "document" || task.kind === "translation" || task.kind === "spreadsheet"
+      ? docVisualRe.test(criterion)
+      : fullVisualRe.test(criterion)
+  )
     checks.push("visual");
   if (/文件名|命名|格式|扩展名|附件|压缩包|字数|页数|分辨率|像素|大小|[0-9]\s*(?:页|字|MB|KB)|filename|extension|file size/i.test(criterion))
     checks.push("file");
@@ -457,7 +472,7 @@ export function planProblems(
       if (a.checks.includes("interaction") && t.kind !== "software")
         out.push(`任务 ${t.id} 不是软件，不能执行浏览器交互标准 ${a.criterion}`);
       if (a.checks.includes("visual") && !["software", "image", "slides"].includes(t.kind) && !["docx", "pdf"].includes(t.format))
-        out.push(`任务 ${t.id} 的 ${t.format} 暂无真实页面视觉验收，不能承诺标准 ${a.criterion}`);
+        out.push(`任务 ${t.id} 的 ${t.format} 暂无真实页面视觉验收，不能承诺标准 ${a.criterion}（${t.acceptance[a.criterion]}）；请移除 visual 检查并改为 file/content 可核对的结构、字段或格式标准`);
     }
     if (t.deliverable >= count)
       out.push(
@@ -614,7 +629,7 @@ export async function planWork(
       const base = `${Guard}\n把这项比赛的参赛作品拆解成可以实际制作的文件任务。\n${capabilities}\n${profileNote(cfg.profile)}\n要求：
 1. brief.deliverables 中每个交付物（下标从 0 开始）至少对应一个任务；一个交付物可以拆成多个文件，例如“参赛作品压缩包（含作品文件、原创承诺书）”应拆为作品本体（如 software 或 slides）、作品说明 document、原创承诺书 document，再用 packages 打包。打包由系统完成：不要安排“打包/压缩”任务，各任务也拿不到彼此的文件。全部任务完成后，系统还会把所有要提交的文件汇总成一个最终提交包，所以也不要安排汇总全部文件的任务。
 2. 必须遵守交付物指定格式；只有 ZIP 交付物的内部文件可以使用其他格式，packages 只能包含同一 deliverable 的任务。交付物没写格式时必须先核实官方要求；不得自行选择替代格式或把未确认的产物登记完成。
-3. 每个任务的 acceptance 写 2-12 条可以从产物本身检查的验收标准。acceptanceChecks 必须逐条列出 criterion（acceptance 零起始序号）和 checks：interaction（真实浏览器操作）、visual（真实图片/页面/截图）、file（实际文件格式、命名、数量、限制）、content（正文、结构、论证）。一条涉及多方面时分配多个检查；不得把功能降为内容检查、把命名交给浏览器或遗漏无法分类的标准。复杂条件拆成独立标准，文件标准写成可精确核对的规则。
+3. 每个任务的 acceptance 写 2-12 条可以从产物本身检查的验收标准。acceptanceChecks 必须逐条列出 criterion（acceptance 零起始序号）和 checks：interaction（真实浏览器操作）、visual（真实图片/页面/截图）、file（实际文件格式、命名、数量、限制）、content（正文、结构、论证）。一条涉及多方面时分配多个检查；不得把功能降为内容检查、把命名交给浏览器或遗漏无法分类的标准。visual 仅适用于可渲染视觉验收的产物（software/image/slides 及 docx/pdf）；xlsx/md/txt 暂无视觉验收，只能分配 file/content，不要书写排版/配色/画面类视觉承诺。复杂条件拆成独立标准，文件标准写成可精确核对的规则。
 4. instructions 要具体：紧扣选定方案和评分要求，写清楚要包含哪些部分/页面/功能。需要真实个人信息时使用已提供的用户资料；缺少官方必填信息则明确列为缺口，可选信息留空，签字盖章不得代造。只安排要提交给主办方的文件；给作者看的待补资料清单、投稿事务清单、格式核对清单不要单独安排任务，系统会把各任务登记的待补资料自动汇总成文件交给用户。
 ${creativeBrief}
 5. 资料中${hasSource ? "有" : "没有"}比赛指定的翻译原文${hasSource ? "" : "，不能安排 translation 任务"}。
@@ -714,8 +729,11 @@ type Attempt = {
   needsInput?: string[];
 };
 const jobDir = (ctx: Ctx) => join(ctx.cfg.dataDir, "jobs", ctx.jobId);
+/** 任务收据哈希仅绑定规则、资料、方案、个人档案与提示词等语义输入，不绑定供应商/模型名；遭遇上游 API 502/限流切换模型恢复时，已验收通过且 SHA-256 完整的产物可直接复用。 */
+const taskInputContext = (_cfg: AppConfig, baseContext: Record<string, unknown>, _task: PlanTask) =>
+  baseContext;
 const taskKey = (ctx: Ctx, task: PlanTask) =>
-  `task-${task.id}-${taskInputHash(task, ctx.inputContext).slice(0, 20)}`;
+  `task-${task.id}-${taskInputHash(task, taskInputContext(ctx.cfg, ctx.inputContext as Record<string, unknown>, task)).slice(0, 20)}`;
 const taskFolder = (ctx: Ctx, task: PlanTask, round: number) =>
   join(jobDir(ctx), taskKey(ctx, task), `r${round + 1}`);
 const announce = (ctx: Ctx, event: JobProgress) => {
@@ -1126,21 +1144,24 @@ async function writeWork(
       `。每页按 layout 选填对应字段，单页文字精炼不超过 220 字，善用 hero-stats/two-column/architecture/table/chart/timeline 丰富视觉节奏。${imageSpec}`
     : spreadsheet
       ? `输出 JSON {"kind":"spreadsheet","title":"工作簿标题","sources":[],${needs},"sheets":[{"name":"工作表名","rows":[["第1行表头1","表头2"],["第2行起是数据行，单元格数与表头一致"]]}]}。第一行必须是表头行：与官方要求的栏目一致、顺序一致、不重复；数据行每行单元格数与表头一致；所有单元格都是字符串，不写公式（以 = 开头会被拒绝）。没有依据的序号、日期、编号列不添加；用户资料已提供的字段直接填入；缺真实资料的数据留空字符串并写进 needs_input，不得编造。`
-      : `输出 JSON {"kind":"text","title":"","text":"完整作品正文","sources":[],${needs}}。title 只写作品本身的标题，不要拼入姓名、学校、赛事名称、下划线或文件命名格式（文件名由系统按命名规则处理）；署名等信息按赛事要求写在正文里。正文支持 Markdown 标题（#、##、###）、有序/无序列表、标准 Markdown 表格（|列1|列2|）、公式（$...$）、**加粗**、\`\`\`mermaid 架构/流程图与 \`\`\`chart 声明式数据图，导出时会自动排版为真实 Word/PDF 表格、上下标公式与高清插图。${imageSpec}`;
+      : `输出 JSON {"kind":"text","title":"","text":"完整作品正文","sources":[],${needs}}。title 只写作品本身的标题，不要拼入姓名、学校、赛事名称、下划线或文件命名格式（文件名由系统按命名规则处理）；署名等信息按赛事要求写在正文里。正文支持 Markdown 标题（#、##、###）、有序/无序列表、标准 Markdown 表格（|列1|列2|）、公式（$...$）、**加粗**、\`\`\`mermaid 架构/流程图与 \`\`\`chart 声明式数据图，导出时会自动排版为真实 Word/PDF 表格、上下标公式与高清插图。JSON 字符串中的 LaTeX 公式反斜杠请务必双写（如 \\\\frac、\\\\sigma、\\\\Delta）或使用清晰可读的 Unicode 数学符号，避免单反斜杠触发 JSON 解析错误或截断公式。${imageSpec}`;
   const specBlock = projectSpecPrompt(ctx.projectSpec, task.kind);
   let previous: unknown = null;
   if (round > 0) {
-    for (const suffix of ["-repair-2", "-repair", ""]) {
-      try {
-        previous = JSON.parse(
-          await readFile(
-            join(jobDir(ctx), `${taskKey(ctx, task)}-r${round}${suffix}.json`),
-            "utf8",
-          ),
-        );
-        break;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    // 若上一轮因格式/解析异常未能落盘，向前追溯最近一轮有效草稿，避免返工丢掉前序正文与插图。
+    for (let prev = round; prev >= 1 && !previous; prev--) {
+      for (const suffix of ["-repair-2", "-repair", ""]) {
+        try {
+          previous = JSON.parse(
+            await readFile(
+              join(jobDir(ctx), `${taskKey(ctx, task)}-r${prev}${suffix}.json`),
+              "utf8",
+            ),
+          );
+          break;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+        }
       }
     }
   }
@@ -1350,7 +1371,7 @@ async function drawImage(
       parseJSON(
         await ctx.gateway.generate(
           "writer",
-          `${Guard}\n根据赛事要求和选题，设计一张独特的图片作品。${strategyPrompt(ctx.selection, task.kind)}只输出 JSON {"image_prompt":"无文字的图像画面描述","caption":"由你撰写的简短图题或空字符串","caption_mode":"band"}。图片模型只画画面、不画文字；若任务要求纯画面、不要出现说明文字或黑底文字带，请把 caption 设为空字符串 ""；需要独立底部图注时才填 caption 并用 "band"；海报需要少量标题压在画面留白处时用 "overlay" 并给出 caption_x、caption_y（0-1 比例）。一张图只画一个画面，不要拼成多格。不得伪造照片或事实。${spec.orientation ? `当前目标画幅方向为 ${spec.orientation}${spec.width && spec.height ? `（${spec.width}x${spec.height}${spec.dpi ? ` @ ${spec.dpi}DPI` : ""}）` : ""}，构图必须适配该方向。` : ""}${feedback.length ? `上一版评审意见（必须解决）：${JSON.stringify(feedback)}` : ""}任务 ${JSON.stringify(task)} 要求 ${JSON.stringify(ctx.brief)} 选题 ${JSON.stringify(ctx.idea)}`,
+          `${Guard}\n根据赛事要求和选题，设计一张独特的图片作品。${strategyPrompt(ctx.selection, task.kind)}只输出 JSON {"image_prompt":"无文字的图像画面描述","caption":"由你撰写的简短图题或空字符串","caption_mode":"band"}。图片模型只画画面、不画文字；image_prompt 建议用清晰具体的英文正向描述主体、材质、局部细节、构图与光影，切勿用否定句反复提及要避免的元素（扩散模型看到否定词里的名词反而会画出来，应改用正向材质描述，如 smooth unblemished glossy glaze across the vase belly）。若任务要求纯画面、不要出现说明文字或黑底文字带，请把 caption 设为空字符串 ""；需要独立底部图注时才填 caption 并用 "band"；海报需要少量标题压在画面留白处时用 "overlay" 并给出 caption_x、caption_y（0-1 比例）。一张图只画一个画面，不要拼成多格。不得伪造照片或事实。${spec.orientation ? `当前目标画幅方向为 ${spec.orientation}${spec.width && spec.height ? `（${spec.width}x${spec.height}${spec.dpi ? ` @ ${spec.dpi}DPI` : ""}）` : ""}，构图必须适配该方向。` : ""}${feedback.length ? `上一版评审意见（必须解决）：${JSON.stringify(feedback)}` : ""}任务 ${JSON.stringify(task)} 要求 ${JSON.stringify(ctx.brief)} 选题 ${JSON.stringify(ctx.idea)}`,
         ),
       ),
   );
@@ -1448,13 +1469,25 @@ const CriterionResult = z.object({
   evidence: z.string().trim().min(1),
 });
 type CriterionResult = z.infer<typeof CriterionResult>;
+/** 模型偶发把 issues/suggestions/needs_input 条目写成 {location, suggestion} 对象时，压平为可读字符串，避免无意义的 Zod 类型崩溃。 */
+const CoercedString = z.preprocess((v) => {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object" && !Array.isArray(v)) {
+    const parts = Object.values(v)
+      .filter((x) => typeof x === "string" || typeof x === "number")
+      .map((x) => String(x).trim())
+      .filter(Boolean);
+    if (parts.length) return parts.join("：");
+  }
+  return v;
+}, z.string());
 const Verdict = z
   .object({
     pass: z.boolean().optional(),
     visual: z.boolean().optional(),
-    issues: z.array(z.string()),
-    suggestions: z.array(z.string()).default([]),
-    needs_input: z.array(z.string()).default([]),
+    issues: z.array(CoercedString),
+    suggestions: z.array(CoercedString).default([]),
+    needs_input: z.array(CoercedString).default([]),
     criteria: z.array(CriterionResult).max(12).optional(),
     visualCriteria: z.array(CriterionResult).max(12).optional(),
     scorecard: Scorecard.optional(),
@@ -1574,7 +1607,7 @@ async function verify(
   const wantRubric =
     qualitySettings(ctx.cfg).rubricScoring && !isOfficialForm && task.kind !== "translation";
   const fileMeta = metrics?.length
-    ? `\n实际导出文件实测元数据（由程序直接解析已导出文件得出，字体/字号/行距/页数/表格/嵌入图片数以此为准，切勿因只见正文文本而误判无排版属性）：${formatArtifactMetadata(metrics)}`
+    ? `\n实际导出文件实测元数据（由程序直接解析已导出文件得出，字体/字号/行距/页数/表格/嵌入图片数以此为准，切勿因只见正文文本而误判无排版属性；若实测嵌入图片数 > 0，正文中的标准 Markdown 图片语法如 ![图题](sim-chart-1) 已由导出引擎真实嵌入高清图片，版面视觉效果会在后续逐页视觉验收中检查，勿将其误判为“未展示图表”）：${formatArtifactMetadata(metrics)}`
     : "";
   const rubric = `评价实际作品的具体性、论证或叙事、完整性、机制一致性，以及是否空泛或明显照搬。issues 只列影响完成或使用的具体实质缺陷：只有提纲或口号、核心内容缺失、论证硬伤或前后矛盾、核心机制未实现、明显不当照搬、编造事实或违反硬性规则。suggestions 只放可选改进，不触发返工。正常通过无需证明原创；没有来源、未覆盖外部作品或原创性未知本身不是缺陷。事实主张仍须有真实资料支持；正文留有占位符、待填空表或核心结论依赖不存在的数据，须列入 issues 并给出不依赖该资料的改法，相关 criteria 未通过。needs_input 只写官方规则要求、必须由用户本人提供的材料和用途，它会单独交给用户，不代表作品不合格，也不要把作品缺陷只写在 needs_input 里。suggestions 写最能提升评分的具体改进（位置＋改法），返工时会一并交给作者。设计参数可以直接陈述，验证计划不得写成已完成实验。只输出 JSON {"issues":["具体位置、实质问题和改法"],"suggestions":[],"needs_input":[]}，issues 必须显式返回。${wantRubric ? judgeRubricPrompt(ctx.brief, task.title) : ""}${fileMeta}\n任务：${task.title}（${task.kind}/${task.format}）
 制作要求：${task.instructions}
@@ -1582,7 +1615,7 @@ async function verify(
 比赛档案：${JSON.stringify(ctx.brief)}
 ${isOfficialForm ? "" : strategyPrompt(ctx.selection, task.kind)}
 已提供事实资料：${JSON.stringify(ctx.evidence.map((e) => ({ url: e.url, kind: e.kind, text: e.text.slice(0, 3000) })))}
-本地文字复用风险摘要（仅作线索，不自动判定违规；结合实际内容区分合理引用、固定用语和不当照搬）：${JSON.stringify(reuse ? { status: reuse.status, reason: reuse.reason, matches: reuse.matches.slice(0, 6).map((m) => ({ referenceId: m.referenceId, title: m.title, quote: m.quote.slice(0, 400) })) } : null)}`;
+${ctx.projectSpec?.simulation ? `本系统已真实运行的本地数值仿真沙箱记录（若正文引用下述精确数值并标注为数值仿真/模型测算，且未违背本任务对是否使用数值仿真的限制，属于有程序与计算依据的事实，不得误判为无依据编造）：${JSON.stringify(ctx.projectSpec.simulation)}\n` : ""}本地文字复用风险摘要（仅作线索，不自动判定违规；结合实际内容区分合理引用、固定用语和不当照搬）：${JSON.stringify(reuse ? { status: reuse.status, reason: reuse.reason, matches: reuse.matches.slice(0, 6).map((m) => ({ referenceId: m.referenceId, title: m.title, quote: m.quote.slice(0, 400) })) } : null)}`;
   const evaluate = (raw: string, expected: { criterion: number; requirement: string }[]) => {
     const v = Verdict.parse(parseJSON(raw));
     const criteria = checkedCriteria(expected, v.criteria);
@@ -1595,7 +1628,15 @@ ${isOfficialForm ? "" : strategyPrompt(ctx.selection, task.kind)}
     for (let n = 0; ; n++) {
       try { return evaluate(await request(repair), expected); }
       catch (e) {
-        if (isJobControlError(e) || budgetError(e) || n >= 1 || !/JSON|Zod|invalid|Expected/i.test(errorHead(e))) throw e;
+        if (
+          isJobControlError(e) ||
+          budgetError(e) ||
+          n >= 1 ||
+          (!(e instanceof z.ZodError) &&
+            !(e instanceof SyntaxError) &&
+            !/JSON|Zod|invalid|Expected/i.test(errorHead(e)))
+        )
+          throw e;
         repair = `
 上次验收 JSON 无效：${message(e).slice(0, 1200)}。仅修复结构并完整返回本次验收标准，不放宽标准。`;
       }
@@ -1607,7 +1648,7 @@ ${isOfficialForm ? "" : strategyPrompt(ctx.selection, task.kind)}
       const data = await sharp(attempt.paths[0]).resize({ width: 1536, height: 1536, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
       const expected = [...new Map([...contentCriteria, ...visualCriteria].map((c) => [c.criterion, c])).values()];
       const prompt = `${Guard}
-任务：作品验收。现在看到的是实际生成的图片，检查主体、构图、结构关系、拼成多格、遮挡乱码、水印和虚构标识。设计说明仅为目标，不是成图证据。
+任务：作品验收。现在看到的是实际生成的图片，检查主体、构图、结构关系、拼成多格、遮挡乱码、水印和虚构标识。设计说明仅为目标，不是成图证据。当前为单图逐张评审，无法并排展示系列中其他图片；若某标准含“同一器物/同一角色/同一风格/延续前帧”等跨帧表述，只需核验本图主体类型、器形、材质、色调与视角是否严格符合设计说明中的统一设定，不得仅因单图接口未同时展示其他帧而将该标准判为 unverified。同时注意：生图环节为文生图整幅重生成（不支持像素级局部擦除精修），仅将明显违背核心叙事、主体错误、构图残缺、多格拼图、画幅比例不符、出现违规文字/水印或质感粗糙等实质性缺陷列入 issues 并判 failed；对整体叙事与视觉品质已达标时的次要材质微调（如局部微纹疏密偏好），请写入 suggestions 供参考，避免陷入无意义的反复重抽。
 ${rubric}
 ${criteriaPrompt(expected)}
 画面设计说明：${reviewText}`;
@@ -2006,6 +2047,37 @@ export async function runTask(ctx: Ctx, task: PlanTask): Promise<TaskResult> {
     review: Verdict;
     requirements: RequirementCheck[];
   } | null = null;
+  const archiveFailedRounds = async () => {
+    const archiveDir = join(
+      jobDir(ctx),
+      "failed-attempts",
+      `${taskKey(ctx, task)}-${Date.now()}`,
+    );
+    await mkdir(archiveDir, { recursive: true });
+    const prefix = `${taskKey(ctx, task)}-r`;
+    const entries = await readdir(jobDir(ctx)).catch(() => [] as string[]);
+    for (const name of entries) {
+      if (name.startsWith(prefix) && name.endsWith(".json")) {
+        await rename(join(jobDir(ctx), name), join(archiveDir, name)).catch(
+          () => {},
+        );
+      }
+    }
+  };
+  // 若该任务此前已用完所有轮次且最终仍失败（最后一轮 state 存在且 review.pass === false），
+  // 用户再次 resume 时重放全部失败缓存只会立刻再次失败；先把旧失败轮次归档到 failed-attempts/ 再重新执行。
+  try {
+    const lastStatePath = join(
+      jobDir(ctx),
+      `${taskKey(ctx, task)}-r${rounds}-state.json`,
+    );
+    const prevLast = RoundRecord.parse(
+      JSON.parse(await readFile(lastStatePath, "utf8")),
+    );
+    if (prevLast.review && !prevLast.review.pass) await archiveFailedRounds();
+  } catch {
+    // 最后一轮尚无有效失败状态（正常首次运行或中途恢复），保留已有轮次缓存。
+  }
   for (let round = 0; round < rounds; round++) {
     await announce(ctx, {
       stage: "production",
@@ -2028,7 +2100,7 @@ export async function runTask(ctx: Ctx, task: PlanTask): Promise<TaskResult> {
           await checkTaskReceipt(
             parsed.receipt,
             { task, round },
-            ctx.inputContext,
+            taskInputContext(ctx.cfg, ctx.inputContext as Record<string, unknown>, task),
             parsed.attempt.paths,
             jobDir(ctx),
           )
@@ -2093,12 +2165,20 @@ export async function runTask(ctx: Ctx, task: PlanTask): Promise<TaskResult> {
           bestPassing.requirements,
         );
       }
-      // 返工轮里其他失败仍然交给下一轮；最后一轮还失败就直接抛错，不保留“看起来完成了”的草稿。
-      if (round === rounds - 1)
+      // 返工轮里其他失败仍然交给下一轮，并保留既有评审意见不覆盖；最后一轮还失败就归档失败轮次并抛错，便于下次 resume 重新尝试。
+      if (round === rounds - 1) {
+        await archiveFailedRounds().catch(() => {});
         throw Error(
           `${task.title} 制作失败（第 ${round + 1}/${rounds} 轮）：${m}`,
         );
-      feedback = [`上一次制作失败：${m}`];
+      }
+      const priorFeedback = feedback.filter(
+        (x) => !x.startsWith("上一次制作失败："),
+      );
+      feedback = [
+        `上一次制作失败：${m.slice(0, 500)}（请确保输出合法 JSON 且修正该错误，同时务必继续解决以下评审意见）`,
+        ...priorFeedback,
+      ];
       continue;
     }
     const direct =
@@ -2118,10 +2198,10 @@ export async function runTask(ctx: Ctx, task: PlanTask): Promise<TaskResult> {
       ? fixedFileName(item?.naming) ||
         resolveFileName(item?.naming, namingValues, task.format) ||
         (item?.naming ? null : plannedFileName(task))
-      : null;
+      : plannedFileName(task);
     if (
       filename &&
-      extname(filename).slice(1).toLowerCase() === task.format &&
+      normFormat(extname(filename).slice(1)) === normFormat(task.format) &&
       attempt.paths.length === 1
     ) {
       const original = attempt.paths[0]!;
@@ -2136,7 +2216,7 @@ export async function runTask(ctx: Ctx, task: PlanTask): Promise<TaskResult> {
         attempt,
         receipt: await createTaskReceipt(
           { task, round },
-          ctx.inputContext,
+          taskInputContext(ctx.cfg, ctx.inputContext as Record<string, unknown>, task),
           attempt.paths,
           jobDir(ctx),
         ),
@@ -2531,7 +2611,7 @@ export async function runOrchestration(
     selection: input.selection,
   });
   gaps.push(...planned.gaps);
-  const inputContext = {
+  const inputContext: Record<string, unknown> = {
     policy: 10, // 轻量创作 brief 与正常质量评审；不误复用旧合同缓存。
     profile: profileEntries(cfg.profile),
     brief,
@@ -2541,9 +2621,6 @@ export async function runOrchestration(
     selection: input.selection,
     plan: planned.plan,
     prompts: cfg.prompts,
-    models: ["writer", "reviewer", "coder", "image"].map((agent) =>
-      modelLabel(cfg, agent as AgentName),
-    ),
   };
   const ctx: Ctx = {
     cfg,
@@ -2635,14 +2712,15 @@ export async function runOrchestration(
   ];
   for (const task of ordered) {
     const prior = progress[task.id];
+    const perTaskCtx = taskInputContext(cfg, inputContext, task);
     const checked = await checkTaskReceipt(
       prior?.receipt,
       task,
-      inputContext,
+      perTaskCtx,
       prior?.artifactPaths || [],
       jobDir(ctx),
     );
-    // 只有“文件收据有效 + 评审通过 + 全部检查通过”的结果才能复用；其余一律重做。
+    // 只有“文件收据有效 + 评审通过 + 关键检查无失败（允许无法程序化计数的人工确认项为 unverified）”的结果才能复用；其余一律重做。
     const reusable =
       checked.valid &&
       Array.isArray(prior?.checks) &&
@@ -2651,10 +2729,19 @@ export async function runOrchestration(
       prior.review?.pass === true &&
       prior.artifactPaths.length > 0 &&
       prior.checks.some((c) => c.id === "format") &&
-      prior.checks.some((c) => c.id === "content") &&
-      acceptanceAssignments(task).every((a) => a.checks.length && a.checks.every((kind) =>
-        prior.checks.some((c) => c.id === `criterion-${a.criterion}-${kind}` && c.status === "passed"))) &&
-      prior.checks.every((c) => c.status === "passed");
+      prior.checks.some((c) => c.id === "content" && c.status === "passed") &&
+      acceptanceAssignments(task).every(
+        (a) =>
+          a.checks.length &&
+          a.checks.every((kind) =>
+            prior.checks.some(
+              (c) =>
+                c.id === `criterion-${a.criterion}-${kind}` &&
+                (kind === "file" ? c.status !== "failed" : c.status === "passed"),
+            ),
+          ),
+      ) &&
+      prior.checks.every((c) => c.status !== "failed");
     if (reusable)
       await announce(ctx, {
         stage: "resume",
@@ -2696,7 +2783,7 @@ export async function runOrchestration(
     if (!reusable)
       result.receipt = await createTaskReceipt(
         task,
-        inputContext,
+        perTaskCtx,
         result.artifactPaths,
         jobDir(ctx),
       );

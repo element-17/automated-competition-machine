@@ -124,8 +124,13 @@ export function projectSpecPrompt(
   if (!spec || taskKind === "translation") return "";
   const parts: string[] = [];
   if (spec.simulation) {
+    const chartGuide = spec.simulation.chartIds.length
+      ? taskKind === "slides"
+        ? `如需展示仿真图表，可用 imageRef：${spec.simulation.chartIds.join("、")}`
+        : `如需展示仿真图表，请用标准 Markdown 图片语法嵌入正文：${spec.simulation.chartIds.map((id) => `![图题](${id})`).join("、")}（切勿写成 [${spec.simulation.chartIds[0]}] 这类裸方括号文本占位符）`
+      : "无对应图表";
     parts.push(
-      `已通过本地沙箱实算的数值仿真结果（精确数字可直接引用，必须注明为数值仿真/模型测算，不得改篡或冒充真人实测；对应图表可用图片引用 ${spec.simulation.chartIds.join("、") || "无"}）：${JSON.stringify({
+      `已通过本地沙箱实算的数值仿真结果（若当前任务要求或验收标准明确限定仅做定性视觉阐述、不写数值仿真结果，则优先服从任务要求，切勿强行引用以下仿真数据或图表；若任务适合引用仿真数据，精确数字可直接引用但必须注明为数值仿真/模型测算，不得改篡或冒充真人实测；${chartGuide}）：${JSON.stringify({
         purpose: spec.simulation.purpose,
         methodology: spec.simulation.methodology,
         metrics: spec.simulation.metrics,

@@ -23,6 +23,8 @@ export type ArtifactMetrics = {
   path: string;
   bytes: number;
   characters?: number;
+  /** 纯中文汉字计数（\p{Script=Han}），供“1800至3000汉字”类规则与评审精确核验。 */
+  hanCharacters?: number;
   words?: number;
   pages?: number;
   width?: number;
@@ -230,7 +232,9 @@ export async function measureArtifact(path: string): Promise<ArtifactMetrics> {
       const text = await readSource(path);
       result.text = text;
       result.characters = Array.from(text.replace(/\s/gu, "")).length;
-      if (!/\p{Script=Han}/u.test(text))
+      const han = text.match(/\p{Script=Han}/gu);
+      if (han) result.hanCharacters = han.length;
+      if (!han)
         result.words = (
           text.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu) || []
         ).length;
@@ -498,22 +502,26 @@ export function checkLimits(
           ),
         ];
     }
-    // “正文不少于3000字”“字数3000-5000字”这类常见要求，直接用实测字符数核对。
+    // “正文不少于3000字”“正文1800至3000汉字”“字数3000-5000字”这类常见要求，按口径直接用实测汉字数/字符数核对。
     const plainChars = parseBounds(
       trimmed.replace(/^(?:正文|全文|作品|稿件)?(?:汉字数|字数|字符数)?[：:]?\s*/i, ""),
-      "(?:字|字符)",
+      "(?:汉字|字|字符)",
     );
-    if (plainChars && /字/.test(trimmed))
+    if (plainChars && /字/.test(trimmed)) {
+      const wantHan = /汉字/.test(trimmed);
       return [
         checked(
           id,
           raw,
-          single?.characters,
+          wantHan ? single?.hanCharacters : single?.characters,
           plainChars,
-          "字符",
-          "从导出文件提取全文（含标题和标点、不含空白）后计数；未标注口径时以此为准",
+          wantHan ? "汉字" : "字符",
+          wantHan
+            ? "从导出文件提取全文后按中文汉字（Script=Han）精确计数"
+            : "从导出文件提取全文（含标题和标点、不含空白）后计数；未标注口径时以此为准",
         ),
       ];
+    }
     const words = /^(?:全文)?英文单词数[：:]?\s*(.*)$/.exec(trimmed);
     if (words) {
       const bounds = parseBounds(words[1]!, "(?:词|words?)");
@@ -786,8 +794,13 @@ export function formatArtifactMetadata(metrics: ArtifactMetrics[]): string {
   if (!metrics.length) return "无已导出文件";
   return metrics
     .map((m) => {
-      const parts = [`文件=${basename(m.path)}`, `体积=${Math.round(m.bytes / 1024)}KB`];
+      const parts = [
+        `文件=${basename(m.path)}`,
+        `体积=${Math.round(m.bytes / 1024)}KB`,
+        `可读性=${m.errors.length ? `异常(${m.errors.join("；")})` : "正常打开解析"}`,
+      ];
       if (m.pages !== undefined) parts.push(`页数=${m.pages}`);
+      if (m.hanCharacters !== undefined) parts.push(`汉字数=${m.hanCharacters}`);
       if (m.characters !== undefined) parts.push(`非空白字符=${m.characters}`);
       if (m.tableCount !== undefined) parts.push(`表格数=${m.tableCount}`);
       if (m.imageCount !== undefined) parts.push(`实测嵌入图片数=${m.imageCount}`);

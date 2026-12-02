@@ -37,6 +37,7 @@ export type ImageSpec = {
   orientation?: "portrait" | "landscape" | "square";
   width?: number;
   height?: number;
+  aspectRatio?: [number, number];
   dpi?: number;
   maxBytes?: number;
 };
@@ -81,9 +82,22 @@ export function parseImageSpec(texts: string[]): ImageSpec {
     spec.orientation ||= "portrait";
     spec.width = portrait ? shortSide : longSide;
     spec.height = portrait ? longSide : shortSide;
+  } else {
+    // 识别显式画幅比例（如 4:3横幅、16:9、3:4），供后处理按精确比例居中裁切，避免底层生图固定 3:2 违反比例验收。
+    const ratioMatch = /(?<!\d)(21|16|9|5|4|3|2|1)\s*[:：]\s*(16|9|5|4|3|2|1)(?!\d)/.exec(joined);
+    if (ratioMatch) {
+      const rw = Number(ratioMatch[1]), rh = Number(ratioMatch[2]);
+      if (rw > 0 && rh > 0 && rw / rh >= 0.4 && rw / rh <= 2.5) {
+        spec.aspectRatio = [rw, rh];
+        if (!spec.orientation)
+          spec.orientation = rh > rw ? "portrait" : rw > rh ? "landscape" : "square";
+      }
+    }
   }
 
-  const sizeMatch = /(?:不超过|不大于|小于|以内|≤|<=)\s*(\d+(?:\.\d+)?)\s*(?:MB|M\b)/i.exec(joined);
+  const sizeMatch =
+    /(?:不超过|不大于|小于|≤|<=)\s*(\d+(?:\.\d+)?)\s*(?:MB|M(?![A-Za-z]))/i.exec(joined) ||
+    /(\d+(?:\.\d+)?)\s*(?:MB|M(?![A-Za-z]))\s*(?:以内|以下|及以下)/i.exec(joined);
   if (sizeMatch) {
     const mb = Number(sizeMatch[1]);
     if (mb > 0 && mb <= 100) spec.maxBytes = Math.floor(mb * 1024 * 1024 * 0.95);
@@ -108,10 +122,27 @@ export async function makeVisual(
   if (!rawInfo.width || !rawInfo.height || rawInfo.width < 512 || rawInfo.height < 512)
     throw Error("生成的图片尺寸过小或格式无效");
 
-  // 若赛事明确规定了印刷画幅/像素（如 A3 纵向 300DPI = 3508×4961），按等比裁剪与高质量重采样对齐目标画幅。
-  const hasTargetSize = !!(spec?.width && spec?.height);
-  const targetW = hasTargetSize ? spec!.width! : rawInfo.width;
-  const targetH = hasTargetSize ? spec!.height! : rawInfo.height;
+  // 若赛事明确规定了印刷画幅/像素（如 A3 纵向 300DPI）或显式画幅比例（如 4:3），按等比居中裁切对齐目标画幅。
+  let targetW = rawInfo.width;
+  let targetH = rawInfo.height;
+  let hasTargetSize = false;
+  if (spec?.width && spec?.height) {
+    targetW = spec.width;
+    targetH = spec.height;
+    hasTargetSize = true;
+  } else if (spec?.aspectRatio) {
+    const [rw, rh] = spec.aspectRatio;
+    const currentRatio = rawInfo.width / rawInfo.height;
+    const wantedRatio = rw / rh;
+    if (Math.abs(currentRatio - wantedRatio) / wantedRatio > 0.01) {
+      const unit = Math.floor(Math.min(rawInfo.width / rw, rawInfo.height / rh));
+      if (unit * rw >= 512 && unit * rh >= 512) {
+        targetW = unit * rw;
+        targetH = unit * rh;
+        hasTargetSize = true;
+      }
+    }
+  }
   const captionTrimmed = brief.caption.trim();
   const estCaptionSize = captionTrimmed
     ? Math.round(
@@ -202,13 +233,16 @@ export async function makeVisual(
   const out = join(folder, `submission.${format}`);
   let buf: Buffer;
   if (format === "png") {
-    buf = await pipeline.png().toBuffer();
+    buf = await pipeline.clone().png({ compressionLevel: 9 }).toBuffer();
+    if (spec?.maxBytes && buf.length > spec.maxBytes) {
+      buf = await pipeline.clone().png({ compressionLevel: 9, palette: true, quality: 85 }).toBuffer();
+    }
   } else {
     let quality = 92;
-    buf = await pipeline.clone().jpeg({ quality }).toBuffer();
-    while (spec?.maxBytes && buf.length > spec.maxBytes && quality > 68) {
+    buf = await pipeline.clone().jpeg({ quality, mozjpeg: true }).toBuffer();
+    while (spec?.maxBytes && buf.length > spec.maxBytes && quality > 54) {
       quality -= 6;
-      buf = await pipeline.clone().jpeg({ quality }).toBuffer();
+      buf = await pipeline.clone().jpeg({ quality, mozjpeg: true }).toBuffer();
     }
   }
   await writeFile(out, buf);
