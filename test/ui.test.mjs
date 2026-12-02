@@ -34,5 +34,5 @@ test("执行设置包含每次调用的尝试次数，总时长上限可推导",
   assert.equal(settings.requestAttempts, 3);
   assert.equal(settings.requestTimeoutSeconds * settings.requestAttempts, 900);
   assert.throws(() => executionSettings({ execution: { requestAttempts: 0 } }));
-  assert.throws(() => executionSettings({ execution: { requestAttempts: 6 } }));
+  assert.throws(() => executionSettings({ execution: { requestAttempts: 11 } }));
 });

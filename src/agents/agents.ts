@@ -338,6 +338,8 @@ async function runOpenCode(agent: ResolvedAgent, task: Task, key: string) {
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
   });
+  // Windows 命令行长度上限约 32KB；长提示词改走 stdin 管道并立即关闭 EOF，避免 spawn ENAMETOOLONG。
+  const useStdin = Buffer.byteLength(task.prompt, "utf8") > 4000;
   const argv = [
     ...args,
     "run",
@@ -351,18 +353,22 @@ async function runOpenCode(agent: ResolvedAgent, task: Task, key: string) {
     "--dir",
     task.cwd,
     ...(sessionId ? ["--session", sessionId] : []),
-    task.prompt,
+    ...(useStdin ? [] : [task.prompt]),
   ];
-  // stdin 必须关闭：opencode run 会等待管道输入直到 EOF。
+  // 未走 stdin 时必须关闭：opencode run 会等待管道输入直到 EOF。
   return new Promise<{ text: string; sessionId: string; events: unknown[] }>(
     (done, fail) => {
       const child = spawn(command, argv, {
         cwd: task.cwd,
         env,
         windowsHide: true,
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: useStdin ? ["pipe", "pipe", "pipe"] : ["ignore", "pipe", "pipe"],
         signal: AbortSignal.timeout(task.timeoutMs),
       });
+      if (useStdin && child.stdin) {
+        child.stdin.on("error", () => {});
+        child.stdin.end(task.prompt, "utf8");
+      }
       const events: unknown[] = [],
         texts = new Map<string, string[]>();
       let buffer = "",
@@ -397,13 +403,13 @@ async function runOpenCode(agent: ResolvedAgent, task: Task, key: string) {
         if (event.type === "error")
           error = JSON.stringify(event.error || event).slice(0, 500);
       };
-      child.stdout.on("data", (chunk: Buffer) => {
+      child.stdout?.on("data", (chunk: Buffer) => {
         buffer += chunk.toString();
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
         for (const l of lines) line(l);
       });
-      child.stderr.on("data", (c: Buffer) => {
+      child.stderr?.on("data", (c: Buffer) => {
         stderr = (stderr + c.toString()).slice(-2000);
       });
       child.once("error", (e) =>

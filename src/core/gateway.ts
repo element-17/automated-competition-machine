@@ -37,6 +37,69 @@ import { saveJobProgress, type JobProgress } from "./job-progress.js";
 import { traceLLM, traceTool } from "./tracing.js";
 import { assertJobCanRun } from "./job-control.js";
 
+/** 修复 JSON 字符串字面量中的非法单反斜杠（如 LaTeX 公式 \sigma、\Delta）与未转义原始换行，不改动合法 JSON 转义。 */
+function repairInvalidJsonStrings(text: string): string {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "\n") {
+      out += "\\n";
+      continue;
+    }
+    if (ch === "\r") {
+      out += "\\r";
+      continue;
+    }
+    if (ch === "\t") {
+      out += "\\t";
+      continue;
+    }
+    if (ch === "\\") {
+      const next = text[i + 1];
+      if (next === undefined) {
+        out += "\\\\";
+        continue;
+      }
+      if (
+        next === '"' ||
+        next === "\\" ||
+        next === "/" ||
+        next === "b" ||
+        next === "f" ||
+        next === "n" ||
+        next === "r" ||
+        next === "t"
+      ) {
+        out += "\\" + next;
+        i++;
+        continue;
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
+        out += text.slice(i, i + 6);
+        i += 5;
+        continue;
+      }
+      // 非法 JSON 转义（常见于 LaTeX 反斜杠命令）：补成双反斜杠，保留原字符。
+      out += "\\\\" + next;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
 /** 解析模型结构化输出；失败时保留模型原文，便于定位模型到底返回了什么。 */
 export function parseJSON(raw: string): unknown {
   let s = raw.trim();
@@ -45,9 +108,22 @@ export function parseJSON(raw: string): unknown {
   try {
     return JSON.parse(s);
   } catch {
+    // 含 LaTeX 公式或代码块时模型常漏写双反斜杠或嵌入原始换行：优先修复完整 JSON，避免 embeddedJSON 误截取内部子数组（如 "sources":[]）。
+    const repaired = repairInvalidJsonStrings(s);
+    if (repaired !== s) {
+      try {
+        return JSON.parse(repaired);
+      } catch {
+        // 继续尝试抽取内嵌 JSON
+      }
+    }
     // 模型有时在 JSON 前后附带思考或说明：只要其中有一段完整、可解析的 JSON 就取用它。
     const embedded = embeddedJSON(s);
     if (embedded !== undefined) return embedded;
+    if (repaired !== s) {
+      const embeddedRepaired = embeddedJSON(repaired);
+      if (embeddedRepaired !== undefined) return embeddedRepaired;
+    }
     const shown =
       s.length > 12000
         ? `${s.slice(0, 12000)}\n…（原始返回过长，已截断；完整内容长度 ${s.length} 字符）`
@@ -123,7 +199,9 @@ export class IncompleteModelResponseError extends Error {
   ) {
     super(message, options);
     this.name = "IncompleteModelResponseError";
-    this.retryable = reason === "stream_interrupted";
+    // 中转站常在流中途插入 error 事件或返回残缺 JSON（invalid_response），换一次请求通常就好；
+    // 截断、拒答、未完成属于确定性结果，重试不会改变。
+    this.retryable = reason === "stream_interrupted" || reason === "invalid_response";
   }
 }
 const requireBody = (text: string) => {
@@ -137,15 +215,36 @@ const requireCompletedBody = (text: string, completed: boolean) => {
 };
 type AttemptUsage = { usage: ModelUsage | null };
 
+/**
+ * 中转站抖动类错误：连接被对端中断、超时、429/5xx、账号池暂时耗尽，
+ * 以及部分中转站限流时返回的泛化 404 "Resource not found"。
+ * 模型不存在（model_not_found / is not supported）、鉴权失败等确定性错误不在此列。
+ */
+export function transientError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/model_not_found|is not supported|invalid_api_key|unauthorized|HTTP 40[13]\b/i.test(message))
+    return false;
+  return /timeout|timed out|aborted|abort|terminated|other side closed|premature close|fetch failed|network|socket|ECONN|EPIPE|ETIMEDOUT|EAI_AGAIN|429|500|502|503|504|52[0-9]|overloaded|temporar|rate.?limit|exhausted|RESOURCE_EXHAUSTED|try again|retry later|Resource not found|without output text|reasoning without|empty (?:response|content)/i.test(
+    message,
+  );
+}
+
+/** 退避：2s、6s、18s、54s，之后每次 60s，叠加最多 20% 抖动，避免多个请求同时撞上恢复中的中转站。 */
+export const retryPause = (attempt: number) => {
+  const base = Math.min(2000 * 3 ** attempt, 60_000);
+  return Math.round(base * (1 + Math.random() * 0.2));
+};
+
 // 显式失败优先于空正文分类；非空 HTTP JSON 还必须提供明确正常终止状态。
 function checkOpenAICompletion(reason: unknown, refusal: unknown) {
   if (typeof refusal === "string" && refusal.length > 0)
     throw new IncompleteModelResponseError("refused");
-  if (reason === "length" || reason === "max_tokens")
+  const normalized = typeof reason === "string" ? reason.toLowerCase() : reason;
+  if (normalized === "length" || normalized === "max_tokens")
     throw new IncompleteModelResponseError("truncated");
-  if (reason === "content_filter" || reason === "refusal")
+  if (normalized === "content_filter" || normalized === "refusal")
     throw new IncompleteModelResponseError("refused");
-  if (reason != null && reason !== "stop")
+  if (normalized != null && normalized !== "stop")
     throw new IncompleteModelResponseError("unfinished");
 }
 function checkGeminiCompletion(response: GenerateContentResponse) {
@@ -411,7 +510,7 @@ export class OfficialGateway implements ModelGateway {
         last = e;
         if (!this.retryable(e)) throw e;
         if (attempt === settings.requestAttempts - 1) break;
-        const pause = Math.min(2000 * 3 ** attempt, 30000, deadline - Date.now());
+        const pause = Math.min(retryPause(attempt), deadline - Date.now());
         if (pause <= 0) break;
         await new Promise((r) => setTimeout(r, pause));
       }
@@ -421,12 +520,7 @@ export class OfficialGateway implements ModelGateway {
   private retryable(error: unknown) {
     if (error instanceof EmptyModelResponseError || error instanceof IncompleteModelResponseError)
       return error.retryable;
-    const message = error instanceof Error ? error.message : String(error);
-    // 中转站和长连接常见 "terminated"、"other side closed"、"premature close"，
-    // 都属于连接被对端中断，重试通常能成功。
-    return /timeout|timed out|aborted|abort|terminated|other side closed|premature close|fetch failed|network|socket|ECONN|EPIPE|ETIMEDOUT|429|500|502|503|504|52[0-4]|overloaded|temporar|rate.?limit|without output text|reasoning without|empty (?:response|content)/i.test(
-      message,
-    );
+    return transientError(error);
   }
   private async completeOnce(
     a: ResolvedAgent,
@@ -476,11 +570,11 @@ export class OfficialGateway implements ModelGateway {
         ...(deepseek ? { thinking: { type: "disabled" as const } } : {}),
         messages: [{ role: "user" as const, content: prompt }],
       };
-      // Anthropic 协议的非流式请求有 10 分钟上限保护（max_tokens>8192 会被 SDK 直接拒绝），
-      // 因此该协议按 SDK 允许的上限封顶；真正的长文额度由 OpenAI 兼容协议提供。
+      // SDK 只在未显式给出 timeout 时以“可能超过 10 分钟”拒绝 max_tokens>8192 的非流式请求；
+      // 本次请求的时限已由 signal（requestTimeoutSeconds）约束，这里显式传入同一时限，长文写作拿到完整额度。
       const response = await client.messages.create(
-        { ...body, max_tokens: Math.min(maxOutput, 8192) },
-        { signal },
+        { ...body, max_tokens: Math.min(maxOutput, 64_000) },
+        { signal, timeout: timeoutMs },
       );
       metrics.usage = providerUsage(p.protocol, response?.usage);
       checkAnthropicCompletion(response);
@@ -533,7 +627,7 @@ export class OfficialGateway implements ModelGateway {
       const choice = json?.choices?.[0];
       checkOpenAICompletion(choice?.finish_reason, choice?.message?.refusal);
       const content = choice?.message?.content;
-      return requireCompletedBody(typeof content === "string" ? content : "", choice?.finish_reason === "stop");
+      return requireCompletedBody(typeof content === "string" ? content : "", typeof choice?.finish_reason === "string" && choice.finish_reason.toLowerCase() === "stop");
     }
     if (!res.body) throw new EmptyModelResponseError();
     let text = "", buffer = "", eventType = "";
@@ -558,14 +652,15 @@ export class OfficialGateway implements ModelGateway {
       if (usage) metrics.usage = { ...metrics.usage, ...usage };
       if (chunk?.error) throw new IncompleteModelResponseError("invalid_response");
       const choice = chunk?.choices?.[0];
-      checkOpenAICompletion(choice?.finish_reason, choice?.delta?.refusal ?? choice?.message?.refusal);
+      const fr = choice?.finish_reason;
+      if (fr !== "") checkOpenAICompletion(fr, choice?.delta?.refusal ?? choice?.message?.refusal);
       // reasoning/thinking 不作为正文；不能以已收到前缀代替完整终止信息。
       const delta = choice?.delta?.content ?? choice?.message?.content;
       if (typeof delta === "string" && delta) {
         if (stopped) throw new IncompleteModelResponseError("invalid_response");
         text += delta;
       }
-      if (choice?.finish_reason === "stop") stopped = true;
+      if (typeof fr === "string" && fr.toLowerCase() === "stop") stopped = true;
     };
     const line = (raw: string) => {
       const value = raw.replace(/\r$/, "");
@@ -732,7 +827,8 @@ export class OfficialGateway implements ModelGateway {
     const b64 = image.data.toString("base64");
     const key = this.key(a),
       signal = AbortSignal.timeout(timeoutMs),
-      p = a.provider;
+      p = a.provider,
+      maxOutput = executionSettings(this.cfg).maxOutputTokens;
     if (p.protocol === "anthropic") {
       const deepseek = /(^|\.)deepseek\.com$/.test(
         p.baseURL ? new URL(p.baseURL).hostname : "",
@@ -744,7 +840,7 @@ export class OfficialGateway implements ModelGateway {
       }).messages.create(
         {
           model: a.model,
-          max_tokens: 4096,
+          max_tokens: Math.min(maxOutput, 8192),
           system,
           ...(deepseek ? { thinking: { type: "disabled" as const } } : {}),
           messages: [
@@ -792,7 +888,7 @@ export class OfficialGateway implements ModelGateway {
             ],
           },
         ],
-        config: { systemInstruction: system, abortSignal: signal },
+        config: { systemInstruction: system, abortSignal: signal, maxOutputTokens: maxOutput },
       });
       metrics.usage = providerUsage(p.protocol, r.usageMetadata);
       checkGeminiCompletion(r);
@@ -801,15 +897,19 @@ export class OfficialGateway implements ModelGateway {
         .map((part) => part.text).join("") || "", r.candidates?.[0]?.finishReason === "STOP");
     }
     const base = (p.baseURL || "https://api.openai.com/v1").replace(/\/$/, "");
-    const res = await fetch(`${base}/chat/completions`, {
+    // 推理类视觉模型（如 gemini-4-neon）在非流式看图时容易因思考阶段无首字节而在中转站超时；与 textOnce 一致默认流式，524 时降级非流式一次。
+    const request = (stream: boolean) => fetch(`${base}/chat/completions`, {
       method: "POST",
       signal,
       headers: {
         "content-type": "application/json",
+        accept: stream ? "text/event-stream, application/json" : "application/json",
         authorization: `Bearer ${key}`,
       },
       body: JSON.stringify({
         model: a.model,
+        stream,
+        max_tokens: maxOutput,
         messages: [
           { role: "system", content: system },
           {
@@ -825,7 +925,10 @@ export class OfficialGateway implements ModelGateway {
         ],
       }),
     });
-    return this.responseText(res, metrics);
+    const res = await request(true);
+    if (res.status !== 524) return this.responseText(res, metrics);
+    await res.text().catch(() => "");
+    return this.responseText(await request(false), metrics);
   }
   async generateImage(
     prompt: string,
@@ -847,21 +950,37 @@ export class OfficialGateway implements ModelGateway {
             ? "\nComposition orientation: 1:1 square framing."
             : "";
       const full = `${promptOf(this.cfg, "image")}\n\n${prompt}${orientationHint}`;
-      const signal = AbortSignal.timeout(
-        executionSettings(this.cfg).requestTimeoutSeconds * 1000,
-      );
+      const settings = executionSettings(this.cfg);
       this.key(a);
       if (!["openai", "gemini"].includes(a.provider.protocol))
         throw Error("图片生成只支持 Gemini 协议或 OpenAI 兼容的 images/generations 接口");
-      return await this.tracked(a, "生成图片", () =>
-        this.measured(this.callContext(a, "generateImage", "image"), 1, async (metrics) => {
-          const image = a.provider.protocol === "openai"
-            ? await this.openaiImage(a, full, signal, metrics, options?.orientation)
-            : await this.geminiImage(a, full, signal, metrics);
-          if (!image.data.length || image.data.length > 20_000_000)
-            throw Error("图片为空或超过 20 MB");
-          return image;
-        }),
+      const callCtx = this.callContext(a, "generateImage", "image");
+      return await this.tracked(
+        a,
+        "生成图片",
+        async () => {
+          let last: unknown;
+          const attempts = Math.max(1, settings.requestAttempts);
+          for (let attempt = 0; attempt < attempts; attempt++) {
+            const signal = AbortSignal.timeout(settings.requestTimeoutSeconds * 1000);
+            try {
+              return await this.measured(callCtx, attempt + 1, async (metrics) => {
+                const image = a.provider.protocol === "openai"
+                  ? await this.openaiImage(a, full, signal, metrics, options?.orientation)
+                  : await this.geminiImage(a, full, signal, metrics);
+                if (!image.data.length || image.data.length > 20_000_000)
+                  throw Error("图片为空或超过 20 MB");
+                return image;
+              });
+            } catch (e) {
+              last = e;
+              if (!this.retryable(e) || attempt === attempts - 1) throw e;
+              await new Promise((r) => setTimeout(r, retryPause(attempt)));
+            }
+          }
+          throw last;
+        },
+        settings.requestTimeoutSeconds * settings.requestAttempts * 1000,
       );
     } catch (e) {
       throw Error(
@@ -958,7 +1077,8 @@ export class OfficialGateway implements ModelGateway {
     const deadline = Date.now() + task.timeoutMs;
     const context = this.callContext(a, task.kind === "research" ? "investigate" : "buildProject", a.name, "runtime");
     let last: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const attempts = Math.max(3, executionSettings(this.cfg).requestAttempts);
+    for (let attempt = 0; attempt < attempts; attempt++) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw Error("Agent 执行超时，进度已保留");
       if (attempt)
@@ -977,14 +1097,14 @@ export class OfficialGateway implements ModelGateway {
         last = e;
         const message = e instanceof Error ? e.message : String(e);
         if (
-          attempt === 2 ||
-          !/network|socket|ECONN|暂时|临时|退出码/i.test(message)
+          attempt === attempts - 1 ||
+          !(/暂时|临时|退出码|overloaded_error|api_error/i.test(message) || transientError(e))
         )
           throw e;
         await new Promise((r) =>
           setTimeout(
             r,
-            Math.min(1500 * 2 ** attempt, Math.max(0, deadline - Date.now())),
+            Math.min(retryPause(attempt), Math.max(0, deadline - Date.now())),
           ),
         );
       }
@@ -1098,9 +1218,15 @@ export class OfficialGateway implements ModelGateway {
 
 /** 从夹带说明文字的返回里取出第一段完整 JSON 对象/数组；截断或损坏的 JSON 不会被修补。 */
 function embeddedJSON(text: string): unknown {
+  const trimmed = text.trim();
+  // 若原文明显以对象开头（"{"），不接受从破损对象内部误截取出的子数组（如 "sources":[]）。
+  const preferObjectOnly = trimmed.startsWith("{");
+  let best: unknown = undefined;
+  let bestLen = -1;
   for (let start = 0; start < text.length; start++) {
     const open = text[start];
     if (open !== "{" && open !== "[") continue;
+    if (preferObjectOnly && open === "[") continue;
     let depth = 0, quoted = false, escaped = false;
     for (let i = start; i < text.length; i++) {
       const ch = text[i]!;
@@ -1114,13 +1240,19 @@ function embeddedJSON(text: string): unknown {
       else if (ch === "{" || ch === "[") depth++;
       else if (ch === "}" || ch === "]") {
         if (--depth) continue;
-        try {
-          const value = JSON.parse(text.slice(start, i + 1));
-          if (value && typeof value === "object") return value;
-        } catch { /* 不是有效 JSON，继续找下一段 */ }
+        const len = i + 1 - start;
+        if (len > bestLen) {
+          try {
+            const value = JSON.parse(text.slice(start, i + 1));
+            if (value && typeof value === "object") {
+              best = value;
+              bestLen = len;
+            }
+          } catch { /* 不是有效 JSON，继续找下一段 */ }
+        }
         break;
       }
     }
   }
-  return undefined;
+  return best;
 }

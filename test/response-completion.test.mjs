@@ -52,7 +52,7 @@ function failure(reason) {
     assert.ok(error instanceof IncompleteModelResponseError);
     assert.equal(error.code, "INCOMPLETE_MODEL_RESPONSE");
     assert.equal(error.reason, reason);
-    assert.equal(error.retryable, reason === "stream_interrupted");
+    assert.equal(error.retryable, reason === "stream_interrupted" || reason === "invalid_response");
     assert.ok(error.cause instanceof IncompleteModelResponseError);
     assert.doesNotMatch(error.message, /PRIVATE_/);
     assert.doesNotMatch(error.cause.message, /PRIVATE_/);
@@ -169,7 +169,8 @@ for (const [name, tail, reason] of [
       res.end(data(chunk(body)) + tail);
     }, async (f) => {
       await assert.rejects(f.g.generate("writer", "PRIVATE_PROMPT"), failure(reason));
-      await assertFailed(f, 1);
+      // 中转站残缺/错误流属于抖动：按配置次数（2）重试，但始终不接受部分正文。
+      await assertFailed(f, reason === "invalid_response" ? 2 : 1);
     });
   });
 }
@@ -209,7 +210,7 @@ for (const socketClose of [false, true]) {
 test("OpenAI 已截断的 HTTP JSON 包络拒绝为类型化失败", async () => {
   await fixture("openai", (res) => res.end('{"choices":[{"message":{"content":"PRIVATE_PREFIX'), async (f) => {
     await assert.rejects(f.g.generate("writer", "PRIVATE_PROMPT"), failure("invalid_response"));
-    await assertFailed(f, 1);
+    await assertFailed(f, 2);
   });
 });
 for (const protocol of ["openai", "gemini", "anthropic"]) {
@@ -224,3 +225,22 @@ for (const protocol of ["openai", "gemini", "anthropic"]) {
     }
   }
 }
+
+test("中转站抖动分类：429/账号耗尽/限流 404 可重试，模型不存在与鉴权失败不重试", async () => {
+  const { transientError } = await import("../dist/core/gateway.js");
+  for (const m of [
+    "HTTP 429 All available accounts exhausted",
+    "HTTP 429 Upstream rate limit exceeded, please retry later",
+    "HTTP 404 Resource not found",
+    "HTTP 502",
+    "HTTP 529 overloaded",
+    "fetch failed",
+    "other side closed",
+  ]) assert.equal(transientError(Error(m)), true, m);
+  for (const m of [
+    'HTTP 404 Model "x" is not supported by any configured account in this group',
+    "HTTP 404 model_not_found",
+    "HTTP 401 invalid_api_key",
+    "HTTP 403 forbidden",
+  ]) assert.equal(transientError(Error(m)), false, m);
+});
