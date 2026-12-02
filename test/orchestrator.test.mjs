@@ -1704,7 +1704,7 @@ test("大纲篇幅检查给下一轮同标准反馈，修复后可以完成", as
 });
 
 test("从制作要求中识别目标字数", async () => {
-  const { targetLength } = await import("../dist/workflows/orchestrator.js");
+  const { targetLength, requestedFormats } = await import("../dist/workflows/orchestrator.js");
   assert.equal(
     targetLength({ instructions: "正文 8000–12000字", acceptance: [] }),
     8000,
@@ -1713,7 +1713,27 @@ test("从制作要求中识别目标字数", async () => {
     targetLength({ instructions: "不少于1.5万字", acceptance: ["摘要300字"] }),
     15000,
   );
+  assert.equal(
+    targetLength({
+      instructions: "仅产出1个PDF",
+      acceptance: ["文件大小不超过20000000字节", "12号字体", "14字号"],
+    }),
+    0,
+  );
   assert.equal(targetLength({ instructions: "简短说明", acceptance: [] }), 0);
+  assert.deepEqual(
+    requestedFormats({
+      type: "海报设计源文件",
+      quantity: "1个压缩包",
+      formats: ["压缩包"],
+      limits: [],
+      naming: null,
+      attachments: [],
+      submission: null,
+      official_template: null,
+    }),
+    ["zip"],
+  );
 });
 
 test("compete materials 导入用户资料，写作提示词把它当作可用事实", async () => {

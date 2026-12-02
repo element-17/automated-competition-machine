@@ -363,8 +363,16 @@ export function selectActiveDeliverables(brief: Brief): {
  */
 const notAFileFormat =
   /^(?:小说|散文|诗歌|诗词|剧本|短剧|戏剧|相声|小品|歌词|征文|文章|论文|报告|作品|稿件|书画|书法|绘画|摄影|音视频|音频|视频|短片|动画|音乐|软件|程序|网页|网站|app|游戏|设计|海报|展板|模型|实物|数据集|方案|说明书|源码|代码)$/i;
+const chineseFormatAliases: [RegExp, string][] = [
+  [/压缩包|压缩文件|打包文件/, "zip"],
+  [/演示文稿|幻灯片/, "pptx"],
+  [/电子表格|工作簿|数据表/, "xlsx"],
+  [/word\s*文档|电子文档|文字文档/i, "docx"],
+  [/纯文本/, "txt"],
+  [/网页/, "html"],
+];
 /** 体裁类交付物默认落成文档；公告明确写了文件格式时以格式为准。 */
-function requestedFormats(item: Brief["deliverables"][number]): string[] {
+export function requestedFormats(item: Brief["deliverables"][number]): string[] {
   return [
     ...new Set(
       item.formats.flatMap((raw) => {
@@ -375,6 +383,10 @@ function requestedFormats(item: Brief["deliverables"][number]): string[] {
           Object.values(kindFormats).some((formats) => formats.includes(x)),
         );
         if (known.length) return known;
+        const zh = chineseFormatAliases
+          .filter(([re]) => re.test(raw))
+          .map(([, fmt]) => fmt);
+        if (zh.length) return zh;
         // 既不是已知格式、也不是体裁时才算“写了别的格式”，用于判定不匹配。
         return notAFileFormat.test(raw.trim()) ? [] : [normFormat(raw)];
       }),
@@ -957,7 +969,7 @@ export function targetLength(task: {
   for (const m of [task.instructions, ...task.acceptance]
     .join(" ")
     .matchAll(
-      /(\d+(?:\.\d+)?)\s*(万)?\s*(?:[-–—~～至到]\s*\d+(?:\.\d+)?\s*万?\s*)?字/g,
+      /(\d+(?:\.\d+)?)\s*(万)?\s*(?:[-–—~～至到]\s*\d+(?:\.\d+)?\s*万?\s*)?字(?!节|体|号|母|段|典|库|幕|符)/g,
     )) {
     const n = Number(m[1]) * (m[2] ? 10000 : 1);
     if (n > best) best = n;
