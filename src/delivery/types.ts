@@ -81,6 +81,8 @@ export interface DeliveryContext {
   browserMaxSteps?: number;
   browserUseVision?: boolean;
   browserHeadless?: boolean;
+  /** 允许在浏览器交付时借助本机已连接手机 ADB 读取短信验证码完成登录/注册。 */
+  browserAllowSmsLogin?: boolean;
 }
 
 /** 交付通道插件契约：新增通道（如 Webhook / 教务 API / 网盘）只需实现此接口并注册。 */

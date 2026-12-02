@@ -6,6 +6,7 @@ export * from "./types.js";
 export * from "./session-store.js";
 export * from "./playwright-driver.js";
 export * from "./agent.js";
+export * from "./adb-sms.js";
 
 /**
  * 轻量适配器：将项目内现有的 ModelGateway 桥接为解耦的 BrowserModelAdapter。

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   BrowserSessionStore,
   PlaywrightBrowserDriver,
+  profileNameForUrl,
   runBrowserAgent,
 } from "../browser/index.js";
 import type {
@@ -178,6 +179,10 @@ export class BrowserDeliveryChannel implements DeliveryChannel {
         .filter(Boolean)
         .join("\n");
 
+      const profilePhone =
+        typeof request.profile?.phone === "string"
+          ? request.profile.phone.trim()
+          : undefined;
       const agentResult = await runBrowserAgent(
         session,
         context.browserModel!,
@@ -189,13 +194,21 @@ export class BrowserDeliveryChannel implements DeliveryChannel {
           traceDir,
           stopBeforeSubmit,
           allowedUploadFiles: validFiles,
+          allowSmsLogin: Boolean(context.browserAllowSmsLogin),
+          phone: profilePhone,
         },
       );
 
-      // 若页面刷新了会话 cookie，顺手回存到该站点 profile
-      if (storageStatePath) {
-        await session.saveStorageState(storageStatePath).catch(() => {});
-      }
+      // 登录态持久化：即使此前尚未建立 profile，只要本次执行过浏览/登录也落盘 cookie 供下次复用。
+      const savePath =
+        storageStatePath ||
+        (() => {
+          sessionStore.ensureDir();
+          return sessionStore.profilePath(
+            request.target.browserProfile || profileNameForUrl(url),
+          );
+        })();
+      await session.saveStorageState(savePath).catch(() => {});
 
       return {
         id,

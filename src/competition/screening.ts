@@ -76,8 +76,10 @@ export async function screenOne(
   });
   store.sourceAttempt(item.competitionId, item.url, "queue_review");
   const links = page.links
-    .filter((x) =>
-      /报名|参赛|赛事通知|竞赛通知|章程|规程|赛题|附件/.test(x.title),
+    .filter(
+      (x) =>
+        /报名|参赛|赛事通知|竞赛通知|章程|规程|赛题|附件/.test(x.title) &&
+        !/上一篇|下一篇|上一条|下一条|返回列表/.test(x.title),
     )
     .slice(0, 2);
   const linked = await Promise.all(
@@ -92,7 +94,12 @@ export async function screenOne(
       ).catch(() => null),
     ),
   );
-  const evidence = [page, ...linked.filter((x) => x !== null)].map(
+  // 纳入此前已通过浏览器下载并解析入库的官方 PDF/DOCX 附件（如 SPA 官网的参赛简章），避免审核漏看核心规则。
+  const savedAttachments = store
+    .evidence(item.competitionId)
+    .filter((e) => e.kind === "attachment")
+    .slice(0, 2);
+  const evidence = [page, ...linked.filter((x) => x !== null), ...savedAttachments].map(
     ({ url, title, text }) => ({ url, title, text: text.slice(0, 16000) }),
   );
   const prompt = `${guards.webpage}
@@ -135,7 +142,7 @@ export async function screenOne(
     if (
       !deadline ||
       !dateMatches ||
-      !/报名|投稿|截稿|作品.{0,6}(?:提交|征集|截止)|提交.{0,5}作品|(?:提交|征集).{0,5}截止|征文.{0,6}止/.test(quoteText) ||
+      !/报名|投稿|截稿|作品.{0,6}(?:提交|征集|截止)|提交.{0,5}作品|(?:提交|征集|竞赛|比赛|参赛).{0,5}截止|截止(?:时间|日期)|征文.{0,6}止/.test(quoteText) ||
       /开始前|尚未开放|未开放报名/.test(verdict.reason)
     ) {
       verdict.decision = "needs_review";

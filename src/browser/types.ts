@@ -103,6 +103,12 @@ export const BrowserActionSchema = z.discriminatedUnion("action", [
     thought: z.string().optional(),
   }),
   z.object({
+    action: z.literal("wait_sms_otp"),
+    keyword: z.string().optional(),
+    timeoutMs: z.number().int().min(5000).max(180000).default(90000),
+    thought: z.string().optional(),
+  }),
+  z.object({
     action: z.literal("back"),
     thought: z.string().optional(),
   }),
@@ -130,6 +136,8 @@ export interface BrowserSessionOptions {
   timeoutMs?: number;
   userAgent?: string;
   executablePath?: string;
+  /** 仅用于只读抓取证书配置有误的高校/赛事公告页；登录与提交默认严格校验 HTTPS 证书。 */
+  ignoreHTTPSErrors?: boolean;
 }
 
 /**
@@ -190,6 +198,21 @@ export interface BrowserAgentOptions {
   stopBeforeSubmit?: boolean;
   /** 允许上传的本地文件白名单（安全边界：防止模型读取任意宿主机路径）。 */
   allowedUploadFiles?: string[];
+  /** 允许使用用户授权的本机 ADB 手机短信验证码完成登录/注册（仍严禁绕过任何图形/滑块验证码）。 */
+  allowSmsLogin?: boolean;
+  /** 短信登录使用的手机号（来自用户配置 profile.phone）。 */
+  phone?: string;
+  /** 可注入的短信验证码读取器（默认调用 ADB 读取新短信）。 */
+  smsOtpReader?: (opts: {
+    sinceMs: number;
+    keyword?: string;
+    timeoutMs: number;
+  }) => Promise<{
+    code: string;
+    sender?: string;
+    receivedAt?: string;
+    maskedPreview?: string;
+  }>;
   onStep?: (trace: BrowserStepTrace) => void | Promise<void>;
 }
 

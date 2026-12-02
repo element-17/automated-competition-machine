@@ -81,15 +81,22 @@ class PlaywrightBrowserSession implements BrowserSession {
   readonly driverName = "playwright";
   private readonly timeoutMs: number;
   private readonly downloadDir: string;
+  private page: Page;
 
   constructor(
     private readonly browser: Browser,
     private readonly context: BrowserContext,
-    private readonly page: Page,
+    initialPage: Page,
     options: { timeoutMs: number; downloadDir: string },
   ) {
+    this.page = initialPage;
     this.timeoutMs = options.timeoutMs;
     this.downloadDir = options.downloadDir;
+    // 兼容点击 target="_blank" 新开标签页（国内竞赛官网常见），自动切换到新页。
+    this.context.on("page", (newPage) => {
+      newPage.setDefaultTimeout(this.timeoutMs);
+      this.page = newPage;
+    });
   }
 
   async goto(url: string): Promise<void> {
@@ -139,7 +146,52 @@ class PlaywrightBrowserSession implements BrowserSession {
 
         const selector =
           'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [onclick]';
-        const candidates = Array.from(document.querySelectorAll(selector));
+        const seenEl = new Set<Element>();
+        const rawCandidates: Element[] = [];
+        for (const el of Array.from(document.querySelectorAll(selector))) {
+          if (!seenEl.has(el)) {
+            seenEl.add(el);
+            rawCandidates.push(el);
+          }
+        }
+        // 兼容 Vue/React SPA 中用 div/span/li + JS 监听实现的可点击按钮（cursor: pointer 且文本简短）
+        for (const el of Array.from(document.querySelectorAll("div, span, li"))) {
+          if (seenEl.has(el)) continue;
+          if (el.children.length > 2) continue;
+          const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+          if (!txt || txt.length > 28) continue;
+          const style = window.getComputedStyle(el);
+          if (style.cursor !== "pointer") continue;
+          if (!isVisible(el)) continue;
+          // 跳过已包含在已有可交互控件内部的纯装饰子元素
+          if (el.closest('a[href], button, [role="button"], [role="link"]'))
+            continue;
+          seenEl.add(el);
+          rawCandidates.push(el);
+        }
+        // 优先保留弹窗内控件与表单输入/按钮，避免重型官网大量导航链接挤占 80 个引用名额。
+        const priorityOf = (el: Element): number => {
+          const inModal = Boolean(
+            el.closest(
+              '[role="dialog"], .el-dialog, .ant-modal, .ivu-modal, .modal, [class*="login"], [class*="dialog"], [class*="modal"]',
+            ),
+          );
+          const tag = el.tagName;
+          const isForm =
+            tag === "INPUT" ||
+            tag === "TEXTAREA" ||
+            tag === "SELECT" ||
+            tag === "BUTTON" ||
+            el.getAttribute("role") === "button";
+          if (inModal && isForm) return 0;
+          if (inModal) return 1;
+          if (isForm) return 2;
+          return 3;
+        };
+        const candidates = rawCandidates
+          .map((el, idx) => ({ el, idx, pri: priorityOf(el) }))
+          .sort((a, b) => a.pri - b.pri || a.idx - b.idx)
+          .map((x) => x.el);
         const elements: {
           ref: string;
           tag: string;
@@ -347,13 +399,36 @@ class PlaywrightBrowserSession implements BrowserSession {
         return { ok: true, note: `已跳转到 ${this.page.url()}` };
 
       case "click": {
-        if (action.ref || action.selector) {
-          const loc = this.locateTarget(action.ref, action.selector);
-          await loc.click({ timeout: this.timeoutMs });
-        } else if (action.x !== undefined && action.y !== undefined) {
-          await this.page.mouse.click(action.x, action.y);
-        } else {
-          throw Error("click 需要提供 ref、selector 或 (x, y) 坐标");
+        const beforePages = this.context.pages().length;
+        const beforeUrl = this.page.url();
+        const clickTimeout = Math.min(this.timeoutMs, 10_000);
+        try {
+          if (action.ref || action.selector) {
+            const loc = this.locateTarget(action.ref, action.selector);
+            await loc.click({ timeout: clickTimeout });
+          } else if (action.x !== undefined && action.y !== undefined) {
+            await this.page.mouse.click(action.x, action.y);
+          } else {
+            throw Error("click 需要提供 ref、selector 或 (x, y) 坐标");
+          }
+        } catch (e) {
+          // SPA 异步路由可能在上一步点击后才完成切换，导致旧 @eN 引用消失；若页面已跳转则视为切换生效，不空等。
+          if (this.page.url() !== beforeUrl) {
+            return {
+              ok: true,
+              note: `目标元素随页面跳转已更新，当前页面：${this.page.url()}`,
+            };
+          }
+          throw e;
+        }
+        // 给 SPA 异步路由或 target="_blank" 弹窗短暂响应窗口；若新开标签页则切到新页等待渲染。
+        await this.page.waitForTimeout(600);
+        const pages = this.context.pages().filter((p) => !p.isClosed());
+        if (pages.length > beforePages) {
+          this.page = pages[pages.length - 1]!;
+          await this.page
+            .waitForLoadState("domcontentloaded", { timeout: 10_000 })
+            .catch(() => {});
         }
         await this.page
           .waitForLoadState("networkidle", { timeout: 4_000 })
@@ -469,12 +544,20 @@ class PlaywrightBrowserSession implements BrowserSession {
       }
 
       case "back": {
+        const pages = this.context.pages().filter((p) => !p.isClosed());
+        const beforeUrl = this.page.url();
         await this.page
           .goBack({ waitUntil: "domcontentloaded", timeout: this.timeoutMs })
           .catch(() => {});
+        if (this.page.url() === beforeUrl && pages.length > 1) {
+          const closing = this.page;
+          this.page = pages[pages.length - 2]!;
+          await closing.close().catch(() => {});
+        }
         return { ok: true, note: `返回到 ${this.page.url()}` };
       }
 
+      case "wait_sms_otp":
       case "done":
       case "needs_human":
         return { ok: true };
@@ -526,6 +609,7 @@ export class PlaywrightBrowserDriver implements BrowserDriver {
       userAgent: options.userAgent || DEFAULT_UA,
       acceptDownloads: true,
       locale: "zh-CN",
+      ...(options.ignoreHTTPSErrors ? { ignoreHTTPSErrors: true } : {}),
     });
     const page = await context.newPage();
     page.setDefaultTimeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
