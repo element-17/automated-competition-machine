@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   browserSettings,
   deliverySettings,
@@ -51,6 +51,11 @@ import { processQueue } from "./competition/queue.js";
 import { startUI } from "./ui.js";
 import { screenQueue } from "./competition/screening.js";
 import { loadJobView } from "./core/job-view.js";
+import { buildLineage, formatLineageMarkdown } from "./core/lineage.js";
+import {
+  migrateHashJobFolders,
+  stampCompletedJobFolder,
+} from "./core/job-names.js";
 import {
   BrowserSuite,
   browserAvailability,
@@ -58,8 +63,10 @@ import {
 } from "./artifacts/browser-checks.js";
 import {
   BrowserSessionStore,
+  adbStatus,
   createGatewayBrowserAdapter,
   openInteractiveLogin,
+  profileNameForUrl,
 } from "./browser/index.js";
 import {
   exploreCompetitionWithBrowser,
@@ -107,6 +114,88 @@ program
   .description("查看浏览器验收与内置后台浏览器环境")
   .action(() => print(browserAvailability()));
 program
+  .command("adb-status")
+  .description("检查已连接 Android 手机的 ADB 与短信验证码读取状态")
+  .option("--adb <path>", "显式指定 adb 可执行文件路径")
+  .option("--serial <serial>", "指定设备序列号")
+  .action(async (opts) => {
+    const status = await adbStatus({ adbPath: opts.adb, serial: opts.serial });
+    print(status);
+    if (!status.ready) process.exitCode = 1;
+  });
+program
+  .command("browser-sms-login")
+  .description(
+    "使用内置无头浏览器 + 本机已连接手机 ADB 短信验证码完成登录/注册，并保存持久会话（遇到图形/滑块验证码仍停止移交人工）",
+  )
+  .argument("<url>", "赛事官网或报名/登录地址")
+  .option("-p, --profile <name>", "自定义会话名称（默认按域名保存）")
+  .option("--phone <phone>", "覆盖配置中的手机号（默认读取 profile.phone）")
+  .option(
+    "-g, --goal <goal>",
+    "自定义登录或报名目标（默认完成手机短信验证码登录并进入个人/参赛中心）",
+  )
+  .option("--competition-id <id>", "关联赛事 ID（写入审计溯源记录）")
+  .option("--max-steps <n>", "最大交互步数", Number, 22)
+  .option("--no-vision", "禁用截图，仅使用 DOM @eN 元素引用决策")
+  .action(async (url, opts) => {
+    const { cfg, store, gateway } = context();
+    try {
+      const phone = String(opts.phone || cfg.profile?.phone || "").trim();
+      if (!phone) {
+        throw Error("缺少手机号，请在 config/config.json 的 profile.phone 配置或传入 --phone");
+      }
+      const bCfg = browserSettings(cfg);
+      const profileName = opts.profile || profileNameForUrl(url);
+      const traceDir = join(
+        cfg.dataDir,
+        "browser-traces",
+        `sms-login-${Date.now()}-${profileName}`,
+      );
+      const goal =
+        opts.goal?.trim() ||
+        [
+          `访问 ${url}，使用手机号 ${phone} 通过【手机短信验证码】完成登录（若未注册且支持短信一键注册则直接注册登录）。`,
+          `用户基本资料（若注册/报名时需补充）：${JSON.stringify(cfg.profile || {})}`,
+          `完成登录并看到已登录状态（如个人中心/用户名/参赛报名页）后返回 done。`,
+          `如遇到图形验证码、滑块验证或无短信入口的密码/扫码登录，立即返回 needs_human。`,
+        ].join("\n");
+      const res = await exploreCompetitionWithBrowser(gateway, url, goal, {
+        dataDir: cfg.dataDir,
+        profile: profileName,
+        traceDir,
+        maxSteps: opts.maxSteps ?? Math.max(bCfg.maxSteps, 18),
+        useVision: opts.vision === false ? false : bCfg.useVision,
+        headless: bCfg.headless,
+        allowSmsLogin: true,
+        phone,
+        saveSession: true,
+        onStep: (step, note) =>
+          console.error(`[browser-sms-login] 第 ${step} 步：${note}`),
+      });
+      store.recordAudit({
+        competitionId: opts.competitionId || null,
+        stage: "auth",
+        event: "browser_sms_login",
+        actor: "browser-agent",
+        status: res.status,
+        detail: {
+          url,
+          profileName,
+          finalUrl: res.finalUrl,
+          humanReason: res.humanReason || null,
+          traceDir,
+          summary: res.summary,
+          steps: res.steps.length,
+        },
+      });
+      print({ profileName, traceDir, ...res });
+      if (res.status === "failed") process.exitCode = 1;
+    } finally {
+      store.close();
+    }
+  });
+program
   .command("browser-login")
   .description("弹出浏览器供人工登录/扫码，保存持久 Cookie 供后续后台无头操作复用")
   .argument("<url>", "需要登录的赛事官网或报名系统地址")
@@ -117,6 +206,23 @@ program
     const saved = await openInteractiveLogin(sessionStore, url, {
       profile: opts.profile,
     });
+    const store = new Store(cfg.dataDir);
+    try {
+      store.recordAudit({
+        stage: "auth",
+        event: "browser_login",
+        actor: "manual",
+        status: "completed",
+        detail: {
+          url,
+          profileName: saved.profileName,
+          finalUrl: saved.finalUrl,
+          summary: `人工登录并保存会话 ${saved.profileName}`,
+        },
+      });
+    } finally {
+      store.close();
+    }
     print(saved);
   });
 program
@@ -139,23 +245,35 @@ program
   .requiredOption("-g, --goal <goal>", "要完成的浏览/提取/下载目标")
   .option("-p, --profile <name>", "指定已保存的登录会话名（默认按域名自动匹配）")
   .option("-d, --download-dir <dir>", "附件下载保存目录")
+  .option("--trace-dir <dir>", "操作轨迹与每步截图保存目录")
+  .option("--adb-sms", "允许使用已连接手机 ADB 读取短信验证码完成登录/报名")
   .option("--max-steps <n>", "最大交互步数", Number)
   .option("--no-vision", "禁用截图，仅使用 DOM @eN 元素引用决策")
   .action(async (url, opts) => {
     const { cfg, store, gateway } = context();
     try {
       const bCfg = browserSettings(cfg);
+      const traceDir =
+        opts.traceDir ||
+        join(cfg.dataDir, "browser-traces", `agent-${Date.now()}`);
       const res = await exploreCompetitionWithBrowser(gateway, url, opts.goal, {
         dataDir: cfg.dataDir,
         profile: opts.profile,
         downloadDir: opts.downloadDir,
+        traceDir,
         maxSteps: opts.maxSteps ?? bCfg.maxSteps,
         useVision: opts.vision === false ? false : bCfg.useVision,
         headless: bCfg.headless,
+        allowSmsLogin: Boolean(opts.adbSms),
+        phone:
+          typeof cfg.profile?.phone === "string"
+            ? cfg.profile.phone.trim()
+            : undefined,
+        saveSession: Boolean(opts.adbSms || opts.profile),
         onStep: (step, note) =>
           console.error(`[browser-agent] 第 ${step} 步：${note}`),
       });
-      print(res);
+      print({ traceDir, ...res });
       if (res.status === "failed") process.exitCode = 1;
     } finally {
       store.close();
@@ -170,6 +288,8 @@ program
   .option("--subject <subject>", "邮箱交付主题（可选）")
   .option("-p, --profile <name>", "浏览器交付使用的登录会话名")
   .option("--instructions <text>", "给浏览器填表代理的补充说明（如所选赛道）")
+  .option("--adb-sms", "浏览器交付遇到登录时允许通过已连接手机 ADB 读取短信验证码")
+  .option("--max-steps <n>", "浏览器交付最大交互步数", Number)
   .option("--send", "正式执行交付（不加此参数时仅做安全演练预览）")
   .option("--submit", "浏览器交付时允许点击最终提交按钮（默认在提交前截图暂停）")
   .action(async (jobId, opts) => {
@@ -247,12 +367,34 @@ program
             agent: "reviewer",
             preferVision: bCfg.useVision,
           }),
-          browserMaxSteps: bCfg.maxSteps,
+          browserMaxSteps: opts.maxSteps ?? bCfg.maxSteps,
           browserUseVision: bCfg.useVision,
           browserHeadless: bCfg.headless,
+          browserAllowSmsLogin: Boolean(opts.adbSms),
         },
       );
       store.addDelivery(receipt);
+      store.recordAudit({
+        competitionId: comp.id,
+        jobId,
+        stage: "delivery",
+        event: opts.send
+          ? opts.submit
+            ? "deliver_submit"
+            : "deliver_fill"
+          : "deliver_dry_run",
+        actor: channel,
+        status: receipt.status,
+        detail: {
+          receiptId: receipt.id,
+          channel,
+          target: targetStr,
+          finalUrl: receipt.finalUrl || null,
+          humanReason: receipt.humanReason || null,
+          summary: receipt.summary,
+          files: receipt.files,
+        },
+      });
       print({ detectedTargets: detected, receipt });
       if (receipt.status === "failed") process.exitCode = 1;
     } finally {
@@ -267,6 +409,66 @@ program
     const { store } = context();
     try {
       print({ deliveries: store.deliveries(jobId) });
+    } finally {
+      store.close();
+    }
+  });
+program
+  .command("trace")
+  .description("导出单场赛事或任务的全链路本地溯源报告（发现→审核→研究→制作→验收→登录与交付）")
+  .argument("<id>", "赛事 ID 或任务 ID（支持 6 位以上前缀）")
+  .option("--markdown", "输出可读 Markdown 报告（默认输出结构化 JSON，便于桌面端消费）")
+  .option("-o, --out <path>", "将溯源报告写入指定文件；传 auto 自动写入任务目录 lineage-report.{md,json}")
+  .action(async (id, opts) => {
+    const { cfg, store } = context();
+    try {
+      const lineage = await buildLineage(store, cfg.dataDir, id);
+      const outputText = opts.markdown
+        ? formatLineageMarkdown(lineage)
+        : JSON.stringify(lineage, null, 2);
+      let writtenPath: string | null = null;
+      if (opts.out) {
+        const ext = opts.markdown ? "md" : "json";
+        writtenPath =
+          opts.out === "auto"
+            ? lineage.production.jobId
+              ? join(
+                  cfg.dataDir,
+                  "jobs",
+                  lineage.production.jobId,
+                  `lineage-report.${ext}`,
+                )
+              : join(
+                  cfg.dataDir,
+                  "lineage",
+                  `${lineage.competition.id}.${ext}`,
+                )
+            : String(opts.out);
+        mkdirSync(dirname(writtenPath), { recursive: true });
+        writeFileSync(writtenPath, outputText + "\n", "utf8");
+      }
+      if (opts.markdown) {
+        console.log(outputText);
+        if (writtenPath) console.error(`\n[trace] 已保存溯源报告：${writtenPath}`);
+      } else {
+        print(writtenPath ? { writtenPath, ...lineage } : lineage);
+      }
+    } finally {
+      store.close();
+    }
+  });
+program
+  .command("rename-jobs")
+  .description("将历史哈希/UUID 任务目录重命名为对应赛事名称，并同步更新数据库与内部路径引用")
+  .action(() => {
+    const { cfg, store } = context();
+    try {
+      const result = migrateHashJobFolders(store, cfg.dataDir);
+      print({
+        renamedCount: result.renamed.length,
+        skippedCount: result.skipped,
+        renamed: result.renamed,
+      });
     } finally {
       store.close();
     }
@@ -355,15 +557,39 @@ program
             downloadAttachments: true,
           });
           const id = store.addCompetition(normalizeUrl(doc.url), doc.title);
-          const enqueued = store.enqueue(id);
+          const { randomUUID } = await import("node:crypto");
+          store.putEvidence({
+            id: randomUUID(),
+            competitionId: id,
+            url: doc.url,
+            title: doc.title,
+            text: doc.text,
+            fetchedAt: new Date().toISOString(),
+            kind: "entry",
+          });
           const attachments = await ingestDownloadedAttachments(
             store,
             id,
             doc.downloads,
           );
+          const refreshedTitle = store.competition(id).title;
+          const enqueued = store.enqueue(id);
+          store.recordAudit({
+            competitionId: id,
+            stage: "discovery",
+            event: "scan_url_browser",
+            actor: "browser",
+            status: enqueued ? "enqueued" : "existing",
+            detail: {
+              url: normalizeUrl(doc.url),
+              title: refreshedTitle,
+              attachments,
+              summary: `内置浏览器导入《${refreshedTitle}》（附件 ${attachments} 个）`,
+            },
+          });
           print({
             id,
-            title: doc.title,
+            title: refreshedTitle,
             url: normalizeUrl(doc.url),
             enqueued,
             via: "browser",
@@ -396,7 +622,21 @@ program
       let enqueued = 0;
       const found = ids.map((id) => {
         const c = store.competition(id);
-        if (store.enqueue(id)) enqueued++;
+        const added = store.enqueue(id);
+        if (added) enqueued++;
+        store.recordAudit({
+          competitionId: id,
+          stage: "discovery",
+          event: "scan_discover",
+          actor: cfg.search.provider,
+          status: added ? "enqueued" : "existing",
+          detail: {
+            query: opts.query || null,
+            url: c.url,
+            title: c.title,
+            summary: `通过 ${cfg.search.provider} 发现赛事《${c.title}》${added ? "并入队" : "（已在队列/档案）"}`,
+          },
+        });
         return { id, title: c.title, url: c.url };
       });
       const screen = (
@@ -606,7 +846,17 @@ program
         new OfficialGateway(cfg, store, job),
         job,
       );
-      print({ jobId: job, outputPath: result.outputPath });
+      const finalJobId =
+        store.job(job).state === "completed"
+          ? stampCompletedJobFolder(store, cfg.dataDir, job)
+          : job;
+      const finalOutputPath =
+        typeof result.outputPath === "string"
+          ? result.outputPath
+              .replace(`jobs\\${job}`, `jobs\\${finalJobId}`)
+              .replace(`jobs/${job}`, `jobs/${finalJobId}`)
+          : result.outputPath;
+      print({ jobId: finalJobId, outputPath: finalOutputPath });
     } finally {
       store.close();
     }
@@ -663,7 +913,17 @@ program
         new OfficialGateway(cfg, store, job),
         job,
       );
-      print({ jobId: job, outputPath: result.outputPath });
+      const finalJobId =
+        store.job(job).state === "completed"
+          ? stampCompletedJobFolder(store, cfg.dataDir, job)
+          : job;
+      const finalOutputPath =
+        typeof result.outputPath === "string"
+          ? result.outputPath
+              .replace(`jobs\\${job}`, `jobs\\${finalJobId}`)
+              .replace(`jobs/${job}`, `jobs/${finalJobId}`)
+          : result.outputPath;
+      print({ jobId: finalJobId, outputPath: finalOutputPath });
     } finally {
       store.close();
     }
@@ -835,6 +1095,19 @@ program
         limit: opts.limit,
         force: !!opts.force,
         onStart: (item) => console.error(`审核：${item.title}`),
+        onResult: (item, decision) =>
+          store.recordAudit({
+            competitionId: item.competitionId,
+            stage: "screening",
+            event: "queue_review",
+            actor: "reviewer",
+            status: decision,
+            detail: {
+              title: item.title,
+              url: item.url,
+              summary: `队列审核完成：${decision}`,
+            },
+          }),
         onError: (item, error) =>
           console.error(`审核失败：${item.title}\n${error}`),
       });
@@ -899,7 +1172,7 @@ program
 async function workQueue(
   cfg: ReturnType<typeof loadConfig>,
   store: Store,
-  opts: { limit: number; budget: number },
+  opts: { limit: number; budget: number; review?: boolean; competition?: string },
 ) {
   if (
     !Number.isInteger(opts.limit) ||
@@ -908,10 +1181,23 @@ async function workQueue(
     opts.budget < 1
   )
     throw Error("limit 和 budget 必须为正整数");
+  let targetCompetitionId: string | undefined;
+  if (opts.competition) {
+    const resolved = store.resolveEntityId(opts.competition);
+    if (!resolved) throw Error(`找不到赛事或任务 ID：${opts.competition}`);
+    targetCompetitionId =
+      resolved.kind === "competition"
+        ? resolved.id
+        : store.job(resolved.id).competitionId;
+  }
   if (
     !store
       .queue()
-      .some((x: any) => x.state === "queued" || x.state === "processing")
+      .some(
+        (x: any) =>
+          (!targetCompetitionId || x.competitionId === targetCompetitionId) &&
+          (x.state === "queued" || x.state === "processing"),
+      )
   )
     return [];
   const reviewer = resolveAgent(cfg, "reviewer");
@@ -938,15 +1224,19 @@ async function workQueue(
         `[${e.agent} Agent 原始返回]\n${e.raw.length > 30000 ? `${e.raw.slice(0, 30000)}\n…（返回过长，已截断；完整长度 ${e.raw.length} 字符）` : e.raw}\n[原始返回结束]`,
       );
   };
-  const reviewed = await screenQueue(
-    cfg,
-    store,
-    new OfficialGateway(cfg, store, undefined, {}, progress),
-    {
-      limit: opts.limit,
-      onStart: (item) => console.log(`审核：${item.title}`),
-    },
-  );
+  const reviewed =
+    opts.review === false
+      ? []
+      : await screenQueue(
+          cfg,
+          store,
+          new OfficialGateway(cfg, store, undefined, {}, progress),
+          {
+            limit: opts.limit,
+            ...(targetCompetitionId ? { competitionId: targetCompetitionId } : {}),
+            onStart: (item) => console.log(`审核：${item.title}`),
+          },
+        );
   if (reviewed.length)
     console.log(
       `本次审核 ${reviewed.length} 场，只有审核通过的赛事会进入制作；其他结果可在队列查看。`,
@@ -954,7 +1244,12 @@ async function workQueue(
   if (
     !store
       .queue()
-      .some((x: any) => x.state === "queued" && x.reviewStatus === "valid")
+      .some(
+        (x: any) =>
+          (!targetCompetitionId || x.competitionId === targetCompetitionId) &&
+          x.state === "queued" &&
+          x.reviewStatus === "valid",
+      )
   ) {
     console.log("没有审核通过的待处理赛事；可继续审核或人工确认。");
     return [];
@@ -967,20 +1262,63 @@ async function workQueue(
   return processQueue(store, {
     limit: opts.limit,
     budget: opts.budget,
-    onStart: (task) =>
-      console.log(
-        `${task.resume ? "恢复" : "开始"} ${store.competition(task.competitionId).title}；任务 ${task.jobId}`,
-      ),
-    onError: (task, error) =>
-      console.error(`任务 ${task.jobId} 未完成：${error}`),
-    run: (task) =>
-      runAutomatic(
+    dataDir: cfg.dataDir,
+    ...(targetCompetitionId ? { competitionId: targetCompetitionId } : {}),
+    onStart: (task) => {
+      const title = store.competition(task.competitionId).title;
+      store.recordAudit({
+        competitionId: task.competitionId,
+        jobId: task.jobId,
+        stage: "production",
+        event: task.resume ? "job_resume" : "job_start",
+        actor: "worker",
+        status: "running",
+        detail: {
+          title,
+          budget: opts.budget,
+          summary: `${task.resume ? "恢复" : "开始"}自主制作《${title}》`,
+        },
+      });
+      console.log(`${task.resume ? "恢复" : "开始"} ${title}；任务 ${task.jobId}`);
+    },
+    onError: (task, error) => {
+      store.recordAudit({
+        competitionId: task.competitionId,
+        jobId: task.jobId,
+        stage: "production",
+        event: "job_error",
+        actor: "worker",
+        status: "failed",
+        detail: {
+          error,
+          summary: `任务 ${task.jobId} 未完成：${error}`,
+        },
+      });
+      console.error(`任务 ${task.jobId} 未完成：${error}`);
+    },
+    run: async (task) => {
+      const res = await runAutomatic(
         cfg,
         store,
         new OfficialGateway(cfg, store, task.jobId, {}, progress),
         task.jobId,
         task.resume,
-      ),
+      );
+      store.recordAudit({
+        competitionId: task.competitionId,
+        jobId: task.jobId,
+        stage: "production",
+        event: "job_completed",
+        actor: "worker",
+        status: "completed",
+        detail: {
+          outputs: res.outputs || [],
+          gaps: res.gaps || [],
+          summary: `制作完成，产出 ${(res.outputs || []).length} 个交付文件`,
+        },
+      });
+      return res;
+    },
   });
 }
 program
@@ -988,6 +1326,8 @@ program
   .description("按顺序处理已持久化的赛事队列")
   .option("--limit <number>", "本次最多处理的赛事数", Number, 3)
   .option("--budget <calls>", "每场赛事预算单位（默认使用长任务设置）", Number)
+  .option("--competition <id>", "仅处理指定赛事 ID（支持前缀），不抢占其他排队项")
+  .option("--no-review", "跳过审核未审赛事，直接处理已通过审核的排队任务")
   .option("--interactive-gates", "在选题确认与素材注入节点启用 30 秒人机协同确认")
   .action(async (opts) => {
     const { cfg, store } = context();
@@ -1052,6 +1392,20 @@ program
       const job = store.job(id);
       if (opts.budget !== undefined) store.setBudget(id, opts.budget);
       const next = store.resumeJob(id);
+      store.recordAudit({
+        stage: "production",
+        event: next.queued ? "job_requeued" : "job_resume",
+        status: "info",
+        competitionId: job.competitionId,
+        jobId: id,
+        detail: {
+          summary: next.queued
+            ? `任务 ${id} 已重新排队等待继续制作`
+            : `手动恢复任务 ${id}`,
+          queued: next.queued,
+          budget: opts.budget ?? null,
+        },
+      });
       if (next.queued) {
         print({
           jobId: id,
@@ -1065,7 +1419,11 @@ program
         job.kind === "automatic"
           ? await runAutomatic(cfg, store, gateway, id, next.resume)
           : await runJob(cfg, store, gateway, id, next.resume);
-      print({ jobId: id, result });
+      const finalId =
+        store.job(id).state === "completed"
+          ? stampCompletedJobFolder(store, cfg.dataDir, id)
+          : id;
+      print({ jobId: finalId, result });
     } finally {
       store.close();
     }

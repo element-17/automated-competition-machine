@@ -1,5 +1,6 @@
 import type { Store } from "../core/store.js";
 import { leaseOwner, trackLeaseOnExit } from "../core/store.js";
+import { stampCompletedJobFolder } from "../core/job-names.js";
 import { todayChina } from "./screening.js";
 
 const LEASE_MS = 5 * 60_000;
@@ -9,6 +10,8 @@ export async function processQueue(
   options: {
     limit: number;
     budget: number;
+    competitionId?: string;
+    dataDir?: string;
     run: (task: Task) => Promise<unknown>;
     onStart?: (task: Task) => void;
     onError?: (task: Task, error: string) => void;
@@ -46,7 +49,7 @@ export async function processQueue(
   try {
     store.expireQueueReviews(todayChina());
     for (let i = 0; i < options.limit; i++) {
-      const task = store.claimQueue(owner, options.budget);
+      const task = store.claimQueue(owner, options.budget, options.competitionId);
       if (!task) break;
       options.onStart?.(task);
       try {
@@ -58,9 +61,13 @@ export async function processQueue(
           throw Error("队列处理锁已失效");
         const state = store.finishJob(task.jobId, "completed");
         store.finishQueue(owner, task.competitionId, state);
+        const finalJobId =
+          state === "completed" && options.dataDir
+            ? stampCompletedJobFolder(store, options.dataDir, task.jobId)
+            : task.jobId;
         processed.push({
           competitionId: task.competitionId,
-          jobId: task.jobId,
+          jobId: finalJobId,
           ...(state === "completed"
             ? { result }
             : { error: state === "paused" ? "任务已暂停" : "任务已停止" }),

@@ -1,8 +1,14 @@
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Evidence, Job } from "./types.js";
 import { competitionCoreKey } from "../competition/dedupe.js";
+import {
+  allocateUniqueJobId,
+  formatJobFolderBase,
+  isSafeJobId,
+} from "./job-names.js";
 
 /** 租约所有者带进程号：进程已退出时租约立即失效，不必等满 5 分钟。 */
 export const leaseOwner = () => `${randomUUID()}:${process.pid}`;
@@ -57,7 +63,9 @@ export function trackLeaseOnExit(release: () => void): () => void {
 
 export class Store {
   db: DatabaseSync;
+  private readonly dir: string;
   constructor(dir: string) {
+    this.dir = dir;
     this.db = new DatabaseSync(join(dir, "competition.sqlite"));
     this.db
       .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
@@ -75,6 +83,9 @@ export class Store {
       CREATE TABLE IF NOT EXISTS queue_review_history(id TEXT PRIMARY KEY,competition_id TEXT NOT NULL,decision TEXT NOT NULL,reason TEXT NOT NULL,source_url TEXT,quote TEXT,deadline TEXT,reviewer TEXT NOT NULL,reviewed_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS concept_history(job_id TEXT PRIMARY KEY,competition_id TEXT NOT NULL,title TEXT NOT NULL,audience TEXT NOT NULL DEFAULT '',problem TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,job_id TEXT NOT NULL,competition_id TEXT NOT NULL,channel TEXT NOT NULL,status TEXT NOT NULL,target TEXT NOT NULL,files TEXT NOT NULL,summary TEXT NOT NULL,receipt TEXT NOT NULL,created_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS audit_events(id TEXT PRIMARY KEY,competition_id TEXT,job_id TEXT,stage TEXT NOT NULL,event TEXT NOT NULL,actor TEXT,status TEXT NOT NULL,detail TEXT NOT NULL,created_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_audit_comp ON audit_events(competition_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_audit_job ON audit_events(job_id, created_at);
     `);
     if (
       !(
@@ -196,8 +207,23 @@ export class Store {
   ): string {
     if (!Number.isInteger(maxCalls) || maxCalls < 1)
       throw Error("预算必须为正整数");
-    const id = randomUUID(),
-      now = new Date().toISOString();
+    const comp = this.db
+      .prepare("SELECT title FROM competitions WHERE id=?")
+      .get(competitionId) as { title?: string } | undefined;
+    const base = formatJobFolderBase(comp?.title || "job", kind);
+    const id = allocateUniqueJobId(base, (cand) => {
+      if (
+        this.db
+          .prepare("SELECT 1 FROM jobs WHERE lower(id)=lower(?)")
+          .get(cand)
+      )
+        return true;
+      if (this.dir && this.dir !== ":memory:") {
+        if (existsSync(join(this.dir, "jobs", cand))) return true;
+      }
+      return false;
+    });
+    const now = new Date().toISOString();
     this.db
       .prepare("INSERT INTO jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)")
       .run(
@@ -214,6 +240,108 @@ export class Store {
         maxCalls,
       );
     return id;
+  }
+  /** 原子重命名任务 ID 并同步更新所有外键表与序列化路径字符串。 */
+  renameJobId(oldId: string, newId: string) {
+    if (oldId === newId) return;
+    if (!isSafeJobId(newId)) throw Error(`目标任务 ID 格式无效：${newId}`);
+    const exists = this.db
+      .prepare("SELECT 1 FROM jobs WHERE lower(id)=lower(?)")
+      .get(newId);
+    if (exists) throw Error(`目标任务 ID 已存在：${newId}`);
+    const swapPath = (val: string | null) => {
+      if (!val || !val.includes(oldId)) return val;
+      return val
+        .replaceAll(`jobs\\\\${oldId}`, `jobs\\\\${newId}`)
+        .replaceAll(`jobs\\${oldId}`, `jobs\\${newId}`)
+        .replaceAll(`jobs/${oldId}`, `jobs/${newId}`)
+        .replaceAll(`"jobId":"${oldId}"`, `"jobId":"${newId}"`)
+        .replaceAll(`"jobId": "${oldId}"`, `"jobId": "${newId}"`);
+    };
+    this.db.exec("PRAGMA foreign_keys=OFF");
+    try {
+      this.db.exec("BEGIN IMMEDIATE");
+      try {
+        const jobRow = this.db
+          .prepare("SELECT result FROM jobs WHERE id=?")
+          .get(oldId) as { result: string | null } | undefined;
+        if (!jobRow) throw Error(`找不到任务：${oldId}`);
+        this.db
+          .prepare("UPDATE jobs SET id=?, result=? WHERE id=?")
+          .run(newId, swapPath(jobRow.result), oldId);
+        const artRows = this.db
+          .prepare("SELECT id, path FROM artifacts WHERE job_id=?")
+          .all(oldId) as { id: string; path: string }[];
+        for (const a of artRows) {
+          this.db
+            .prepare("UPDATE artifacts SET job_id=?, path=? WHERE id=?")
+            .run(newId, swapPath(a.path) ?? a.path, a.id);
+        }
+        this.db
+          .prepare("UPDATE competition_queue SET job_id=? WHERE job_id=?")
+          .run(newId, oldId);
+        this.db
+          .prepare("UPDATE job_controls SET job_id=? WHERE job_id=?")
+          .run(newId, oldId);
+        this.db
+          .prepare("UPDATE job_runs SET job_id=? WHERE job_id=?")
+          .run(newId, oldId);
+        this.db
+          .prepare("UPDATE concept_history SET job_id=? WHERE job_id=?")
+          .run(newId, oldId);
+        const delivRows = this.db
+          .prepare("SELECT id, files, receipt FROM deliveries WHERE job_id=?")
+          .all(oldId) as { id: string; files: string; receipt: string }[];
+        for (const d of delivRows) {
+          this.db
+            .prepare(
+              "UPDATE deliveries SET job_id=?, files=?, receipt=? WHERE id=?",
+            )
+            .run(
+              newId,
+              swapPath(d.files) ?? d.files,
+              swapPath(d.receipt) ?? d.receipt,
+              d.id,
+            );
+        }
+        const auditRows = this.db
+          .prepare("SELECT id, detail FROM audit_events WHERE job_id=?")
+          .all(oldId) as { id: string; detail: string }[];
+        for (const a of auditRows) {
+          this.db
+            .prepare("UPDATE audit_events SET job_id=?, detail=? WHERE id=?")
+            .run(newId, swapPath(a.detail) ?? a.detail, a.id);
+        }
+        this.db.exec("COMMIT");
+      } catch (e) {
+        this.db.exec("ROLLBACK");
+        throw e;
+      }
+    } finally {
+      this.db.exec("PRAGMA foreign_keys=ON");
+    }
+  }
+  /** 删除指定任务记录及其附属产物/审计/交付表项；队列中引用该任务时清空 job_id 并恢复未完成项为 queued。 */
+  deleteJob(id: string) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db
+        .prepare(
+          "UPDATE competition_queue SET job_id=NULL, state=CASE WHEN state IN ('failed','stopped','processing') THEN 'queued' ELSE state END, error=NULL WHERE job_id=?",
+        )
+        .run(id);
+      this.db.prepare("DELETE FROM artifacts WHERE job_id=?").run(id);
+      this.db.prepare("DELETE FROM job_controls WHERE job_id=?").run(id);
+      this.db.prepare("DELETE FROM job_runs WHERE job_id=?").run(id);
+      this.db.prepare("DELETE FROM concept_history WHERE job_id=?").run(id);
+      this.db.prepare("DELETE FROM deliveries WHERE job_id=?").run(id);
+      this.db.prepare("DELETE FROM audit_events WHERE job_id=?").run(id);
+      this.db.prepare("DELETE FROM jobs WHERE id=?").run(id);
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
   job(id: string): Job {
     const x = this.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as any;
@@ -297,11 +425,12 @@ export class Store {
   }
   private activeJob(id: string) {
     const now = new Date().toISOString();
-    return !!this.db
+    const rows = this.db
       .prepare(
-        "SELECT 1 FROM job_runs WHERE job_id=? AND expires_at>? UNION ALL SELECT 1 FROM competition_queue q,queue_worker w WHERE q.job_id=? AND q.state='processing' AND w.expires_at>? LIMIT 1",
+        "SELECT owner FROM job_runs WHERE job_id=? AND expires_at>? UNION ALL SELECT w.owner AS owner FROM competition_queue q,queue_worker w WHERE q.job_id=? AND q.state='processing' AND w.expires_at>?",
       )
-      .get(id, now, id, now);
+      .all(id, now, id, now) as { owner: string }[];
+    return rows.some((r) => ownerAlive(r.owner));
   }
   requestJobControl(id: string, action: "pause" | "stop") {
     if (!["pause", "stop"].includes(action)) throw Error("任务控制动作无效");
@@ -561,13 +690,13 @@ export class Store {
       .prepare("INSERT OR IGNORE INTO competition_queue VALUES(?,?,?,?,?,?,?)")
       .run(id, "candidate", null, 0, now, now, null).changes;
   }
-  /** 活跃队列（候选/等待处理/处理中）里同核心名的其他赛事；用于防止同一赛事经不同链接重复入队。 */
+  /** 活跃队列（候选/等待处理/处理中且未被判无效）里同核心名的其他赛事；用于防止同一赛事经不同链接重复入队。 */
   private activeCoreConflict(id: string): string | null {
     const key = competitionCoreKey(this.competition(id).title);
     if (!key) return null;
     const rows = this.db
       .prepare(
-        "SELECT q.competition_id AS cid, c.title FROM competition_queue q JOIN competitions c ON c.id=q.competition_id WHERE q.state IN ('candidate','queued','processing')",
+        "SELECT q.competition_id AS cid, c.title FROM competition_queue q JOIN competitions c ON c.id=q.competition_id LEFT JOIN queue_reviews r ON r.competition_id=q.competition_id WHERE q.state IN ('candidate','queued','processing') AND COALESCE(r.decision,'unreviewed')<>'invalid'",
       )
       .all() as { cid: string; title: string }[];
     return (
@@ -938,6 +1067,7 @@ export class Store {
   claimQueue(
     owner: string,
     budget: number,
+    competitionId?: string,
   ): { competitionId: string; jobId: string; resume: boolean } | null {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -946,11 +1076,14 @@ export class Store {
         .prepare("SELECT owner FROM queue_worker WHERE id=1 AND expires_at>?")
         .get(now) as { owner: string } | undefined;
       if (lock?.owner !== owner) throw Error("队列处理锁已失效");
-      const q = this.db
-        .prepare(
-          "SELECT q.competition_id,q.job_id,q.redo FROM competition_queue q JOIN queue_reviews r ON r.competition_id=q.competition_id WHERE q.state='queued' AND r.decision='valid' AND NOT EXISTS (SELECT 1 FROM job_controls jc WHERE jc.job_id=q.job_id) AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=q.job_id AND j.state IN ('paused','stopped')) ORDER BY q.added_at,q.rowid LIMIT 1",
-        )
-        .get() as
+      const sql = competitionId
+        ? "SELECT q.competition_id,q.job_id,q.redo FROM competition_queue q JOIN queue_reviews r ON r.competition_id=q.competition_id WHERE q.competition_id=? AND q.state='queued' AND r.decision='valid' AND NOT EXISTS (SELECT 1 FROM job_controls jc WHERE jc.job_id=q.job_id) AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=q.job_id AND j.state IN ('paused','stopped')) ORDER BY q.added_at,q.rowid LIMIT 1"
+        : "SELECT q.competition_id,q.job_id,q.redo FROM competition_queue q JOIN queue_reviews r ON r.competition_id=q.competition_id WHERE q.state='queued' AND r.decision='valid' AND NOT EXISTS (SELECT 1 FROM job_controls jc WHERE jc.job_id=q.job_id) AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=q.job_id AND j.state IN ('paused','stopped')) ORDER BY q.added_at,q.rowid LIMIT 1";
+      const q = (
+        competitionId
+          ? this.db.prepare(sql).get(competitionId)
+          : this.db.prepare(sql).get()
+      ) as
         | { competition_id: string; job_id: string | null; redo: number }
         | undefined;
       if (!q) {
@@ -1038,6 +1171,143 @@ export class Store {
             .all()
     ) as { receipt: string }[];
     return rows.map((r) => JSON.parse(r.receipt));
+  }
+  deliveriesByCompetition(competitionId: string): Record<string, unknown>[] {
+    const rows = this.db
+      .prepare(
+        "SELECT receipt FROM deliveries WHERE competition_id=? ORDER BY created_at DESC",
+      )
+      .all(competitionId) as { receipt: string }[];
+    return rows.map((r) => JSON.parse(r.receipt));
+  }
+  jobsByCompetition(competitionId: string): Job[] {
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM jobs WHERE competition_id=? ORDER BY created_at DESC, rowid DESC",
+      )
+      .all(competitionId) as { id: string }[];
+    return rows.map((r) => this.job(r.id));
+  }
+  queueItem(competitionId: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(
+        `SELECT q.competition_id AS competitionId,q.state,q.job_id AS jobId,q.redo,q.added_at AS addedAt,q.updated_at AS updatedAt,q.error,
+                COALESCE(r.decision,'unreviewed') AS reviewStatus,r.reason AS reviewReason,r.source_url AS reviewSourceUrl,r.quote AS reviewQuote,r.deadline AS reviewDeadline,r.reviewer,r.reviewed_at AS reviewedAt
+         FROM competition_queue q LEFT JOIN queue_reviews r ON r.competition_id=q.competition_id
+         WHERE q.competition_id=?`,
+      )
+      .get(competitionId) as Record<string, unknown> | undefined;
+    return row ? { ...row } : null;
+  }
+  recordAudit(entry: {
+    competitionId?: string | null;
+    jobId?: string | null;
+    stage: string;
+    event: string;
+    actor?: string | null;
+    status: string;
+    detail?: Record<string, unknown>;
+    createdAt?: string;
+  }): string {
+    const id = randomUUID();
+    const createdAt = entry.createdAt || new Date().toISOString();
+    this.db
+      .prepare(
+        "INSERT INTO audit_events(id,competition_id,job_id,stage,event,actor,status,detail,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        id,
+        entry.competitionId ?? null,
+        entry.jobId ?? null,
+        entry.stage,
+        entry.event,
+        entry.actor ?? null,
+        entry.status,
+        JSON.stringify(entry.detail ?? {}),
+        createdAt,
+      );
+    return id;
+  }
+  auditEvents(filter: {
+    competitionId?: string;
+    jobId?: string;
+    limit?: number;
+  } = {}): {
+    id: string;
+    competitionId: string | null;
+    jobId: string | null;
+    stage: string;
+    event: string;
+    actor: string | null;
+    status: string;
+    detail: Record<string, unknown>;
+    createdAt: string;
+  }[] {
+    const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 200)));
+    let rows: any[];
+    if (filter.competitionId && filter.jobId) {
+      rows = this.db
+        .prepare(
+          "SELECT * FROM audit_events WHERE competition_id=? OR job_id=? ORDER BY created_at ASC, rowid ASC LIMIT ?",
+        )
+        .all(filter.competitionId, filter.jobId, limit);
+    } else if (filter.competitionId) {
+      rows = this.db
+        .prepare(
+          "SELECT * FROM audit_events WHERE competition_id=? ORDER BY created_at ASC, rowid ASC LIMIT ?",
+        )
+        .all(filter.competitionId, limit);
+    } else if (filter.jobId) {
+      rows = this.db
+        .prepare(
+          "SELECT * FROM audit_events WHERE job_id=? ORDER BY created_at ASC, rowid ASC LIMIT ?",
+        )
+        .all(filter.jobId, limit);
+    } else {
+      rows = this.db
+        .prepare(
+          "SELECT * FROM audit_events ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        )
+        .all(limit);
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      competitionId: r.competition_id,
+      jobId: r.job_id,
+      stage: r.stage,
+      event: r.event,
+      actor: r.actor,
+      status: r.status,
+      detail: JSON.parse(r.detail || "{}"),
+      createdAt: r.created_at,
+    }));
+  }
+  resolveEntityId(
+    idOrPrefix: string,
+  ): { kind: "job" | "competition"; id: string } | null {
+    const q = idOrPrefix.trim();
+    if (!q) return null;
+    if (this.db.prepare("SELECT 1 FROM jobs WHERE id=?").get(q)) {
+      return { kind: "job", id: q };
+    }
+    if (this.db.prepare("SELECT 1 FROM competitions WHERE id=?").get(q)) {
+      return { kind: "competition", id: q };
+    }
+    if (q.length >= 2) {
+      const jobs = this.db
+        .prepare("SELECT id FROM jobs WHERE id LIKE ? LIMIT 2")
+        .all(`${q}%`) as { id: string }[];
+      if (jobs.length === 1) return { kind: "job", id: jobs[0]!.id };
+      const comps = this.db
+        .prepare("SELECT id FROM competitions WHERE id LIKE ? LIMIT 2")
+        .all(`${q}%`) as { id: string }[];
+      if (comps.length === 1) return { kind: "competition", id: comps[0]!.id };
+      const fuzzyJobs = this.db
+        .prepare("SELECT id FROM jobs WHERE id LIKE ? LIMIT 2")
+        .all(`%${q}%`) as { id: string }[];
+      if (fuzzyJobs.length === 1) return { kind: "job", id: fuzzyJobs[0]!.id };
+    }
+    return null;
   }
   close() {
     this.db.close();

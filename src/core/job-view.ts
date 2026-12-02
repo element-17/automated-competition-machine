@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { BrowserReport } from "../artifacts/browser-checks.js";
 import { readModelMetrics } from "./model-metrics.js";
+import { isSafeJobId } from "./job-names.js";
 
 const Check = z.object({
   id: z.string(),
@@ -134,8 +135,7 @@ export async function loadJobView(
   dataDir: string,
   jobId: string,
 ): Promise<JobView> {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(jobId))
-    throw Error("任务 ID 格式无效");
+  if (!isSafeJobId(jobId)) throw Error("任务 ID 格式无效");
   const folder = join(dataDir, "jobs", jobId),
     warnings: string[] = [],
     reports: JobView["reports"] = [];
@@ -230,7 +230,8 @@ export async function loadJobView(
       warnings.push(`模型调用统计无法读取：${e instanceof Error ? e.message : String(e)}`);
   }
   reports.push({ name: "model-calls.jsonl", path: metricsPath, available: metricsAvailable });
-  const checks = (requirements || []).flatMap((r) => r.checks);
+  const reqChecks = (requirements || []).flatMap((r) => r.checks);
+  const checks = reqChecks.length ? reqChecks : deliveries.flatMap((d) => d.checks);
   const quality: JobView["quality"] = {
     deliverables: deliveries.length,
     passed: counts.submission,
@@ -273,7 +274,8 @@ export function jobViewSummary(view: JobView): string[] {
       `记录时间：${p.at}${p.elapsedSeconds !== undefined ? ` | 本次动作已用 ${p.elapsedSeconds} 秒` : ""}${p.budget ? ` | 预算 ${p.budget.used}/${p.budget.limit}` : ""}`,
     );
   }
-  const checks = view.requirements.flatMap((r) => r.checks);
+  const reqChecks = view.requirements.flatMap((r) => r.checks);
+  const checks = reqChecks.length ? reqChecks : view.deliverables.flatMap((d) => d.checks);
   if (checks.length)
     lines.push(
       `规则检查：通过 ${checks.filter((c) => c.status === "passed").length} | 失败 ${checks.filter((c) => c.status === "failed").length} | 未核实 ${checks.filter((c) => c.status === "unverified").length}`,
