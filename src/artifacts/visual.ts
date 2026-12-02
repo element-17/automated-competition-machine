@@ -175,10 +175,12 @@ export async function makeVisual(
   const height = artH;
   let pipeline = image;
   if (captionTrimmed) {
+    const lines = captionTrimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const maxLineW = Math.max(1, ...lines.map((l) => textWidth(l)));
     const size = Math.round(
       Math.min(
         width * brief.caption_size,
-        (width * 0.9) / Math.max(1, textWidth(brief.caption)),
+        (width * 0.9) / maxLineW,
       ),
     );
     if (brief.caption_mode === "overlay") {
@@ -186,11 +188,23 @@ export async function makeVisual(
       // Render outside the destination canvas first: clipping there would hide missing glyphs.
       // This generous measurement surface is not the fit decision; only actual alpha pixels are.
       const padding = Math.max(32, size * 4);
-      const measureWidth = Math.ceil(padding * 2 + Math.max(width, [...brief.caption].length * size * 4));
-      const measureHeight = padding * 2;
+      const longestChars = Math.max(1, ...lines.map((l) => [...l].length));
+      const lineStep = Math.round(size * 1.45);
+      const measureWidth = Math.ceil(padding * 2 + Math.max(width, longestChars * size * 4));
+      const measureHeight = Math.ceil(padding * 2 + Math.max(0, lines.length - 1) * lineStep);
       if (measureWidth * measureHeight > 32_000_000)
         throw Error("图题测量画布过大，无法完整核验；请缩短图题或调整字号");
-      const svg = `<svg width="${measureWidth}" height="${measureHeight}" xmlns="http://www.w3.org/2000/svg"><text x="${padding}" y="${padding}" fill="#${brief.caption_color}" font-family="${font}" font-size="${size}">${escape(brief.caption)}</text></svg>`;
+      const textBody =
+        lines.length === 1
+          ? escape(lines[0]!)
+          : lines
+              .map((line, idx) =>
+                idx === 0
+                  ? `<tspan x="${padding}" dy="0" font-weight="700">${escape(line)}</tspan>`
+                  : `<tspan x="${padding}" dy="${lineStep}" font-size="${Math.max(12, Math.round(size * 0.62))}">${escape(line)}</tspan>`,
+              )
+              .join("");
+      const svg = `<svg width="${measureWidth}" height="${measureHeight}" xmlns="http://www.w3.org/2000/svg"><text x="${padding}" y="${padding}" fill="#${brief.caption_color}" font-family="${font}" font-size="${size}">${textBody}</text></svg>`;
       const { data, info: rendered } = await sharp(Buffer.from(svg)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       let left = rendered.width, top = rendered.height, right = -1, bottom = -1;
       for (let y = 0; y < rendered.height; y++)

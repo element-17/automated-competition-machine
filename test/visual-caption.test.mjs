@@ -42,3 +42,23 @@ test("合法 overlay 保持完整字形与指定坐标，像素等于直接 SVG 
     assert.deepEqual([...actual.subarray(0, 4)], [32, 48, 64, 255], "远离图题的底图保持原样");
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test("多行 overlay 图题按换行拆分为多行且支持深色字体颜色", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "caption-multiline-"));
+  try {
+    const lightBase = await sharp({
+      create: { width: 800, height: 600, channels: 3, background: { r: 248, g: 244, b: 236 } },
+    }).png().toBuffer();
+    const gateway = { generateImage: async () => ({ data: lightBase, mime: "image/png" }) };
+    const input = brief({
+      caption: "主标题\n副标题说明",
+      caption_x: 0.08,
+      caption_y: 0.15,
+      caption_size: 0.05,
+      caption_color: "1C1F24",
+    });
+    const output = await makeVisual(gateway, input, "png", dir);
+    const actual = await sharp(await readFile(output)).ensureAlpha().raw().toBuffer();
+    assert.notDeepEqual(actual, await sharp(lightBase).ensureAlpha().raw().toBuffer(), "多行深色图题确实绘制到浅色底图");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
