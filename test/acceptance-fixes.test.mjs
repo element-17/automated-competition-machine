@@ -19,11 +19,30 @@ test("模型在 JSON 前后夹带说明时取出完整 JSON；截断的 JSON 仍
   assert.throws(() => parseJSON("没有任何结构化内容"), /不是有效 JSON/);
 });
 
-test("复合文件标准按句读拆分，引号内的标点不拆", () => {
+test("复合文件标准按句读拆分，引号内的标点与数字千分位逗号不拆", () => {
   assert.deepEqual(
     splitClauses("文件为 DOCX，文件名精确为“夜间防跌，起夜辅助装置_方案书.docx”，可正常打开，正文不少于 7000 字。"),
     ["文件为 DOCX", "文件名精确为“夜间防跌，起夜辅助装置_方案书.docx”", "可正常打开", "正文不少于 7000 字"],
   );
+  assert.deepEqual(
+    splitClauses("仅产出1份PDF，文件名为“创作步骤.pdf”，文件大小不超过20,000,000字节。"),
+    ["仅产出1份PDF", "文件名为“创作步骤.pdf”", "文件大小不超过20,000,000字节"],
+  );
+  const [sizeOk] = checkLimits(["文件大小不超过20,000,000字节"], [{ path: "a.pdf", bytes: 925989, errors: [] }]);
+  assert.equal(sizeOk.status, "passed", sizeOk.details.join("；"));
+});
+
+test("匿名约束（不包含参赛者身份信息/不得注明姓名）不会反向误判为必填字段", () => {
+  const [anon] = checkLimits(
+    ["正文、图中信息及PDF元数据不包含参赛者身份信息"],
+    [{ path: "a.pdf", bytes: 1000, errors: [], text: "纯匿名正文内容" }],
+  );
+  assert.notEqual(anon.status, "failed", anon.details.join("；"));
+  const [anon2] = checkLimits(
+    ["作品内不得注明作者姓名、学校名称"],
+    [{ path: "a.pdf", bytes: 1000, errors: [], text: "纯匿名正文内容" }],
+  );
+  assert.notEqual(anon2.status, "failed", anon2.details.join("；"));
 });
 
 test("作品正文里的公式花括号不会让 DOCX 被判为无法读取", async (t) => {

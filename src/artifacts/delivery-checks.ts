@@ -339,6 +339,7 @@ export function fieldsInRule(rule: string, available: string[]): string[] | null
 
 type FieldRule = { name: string; mode: "present" | "value" | "optional" };
 const fieldVerb = /(?:必须|需要|需|须|应|要)?(填写|注明|标注|写明|列出|附上|包含|包括|设置|设有|列有|具有)/;
+const negatedBeforeVerb = /(?:不得|不可|不能|不要|不应|无须|无需|不必|严禁|禁止|切勿|忌|不|无|未)\s*$/;
 const optionalField = /(?:可(?:以)?|允许)(?:留空|留白|为空|不填)|选填|非必填/;
 function parseFieldRules(rule: string, available: string[]): FieldRule[] | null {
   const result: FieldRule[] = [];
@@ -347,6 +348,8 @@ function parseFieldRules(rule: string, available: string[]): FieldRule[] | null 
     const first = fieldVerb.exec(clause);
     let body = clause;
     if (first) {
+      // 匿名要求（“不包含参赛者身份信息”“不得注明作者姓名”）是否定约束，不是必填栏目。
+      if (negatedBeforeVerb.test(clause.slice(0, first.index))) continue;
       mode = /设置|设有|列有|具有/.test(first[1]!) ? "present" : "value";
       if (/包含|包括/.test(first[1]!) && /栏目|字段|栏$/.test(clause)) mode = "present";
       body = clause.slice(first.index + first[0].length);
@@ -354,9 +357,12 @@ function parseFieldRules(rule: string, available: string[]): FieldRule[] | null 
     } else if (!started && !optionalField.test(clause)) return null;
     for (let item of body.split(/[、，,]|以及|和|及|与|并/).map((x) => x.trim()).filter(Boolean)) {
       const verb = fieldVerb.exec(item);
-      if (verb?.index === 0) {
-        mode = /设置|设有|列有|具有/.test(verb[1]!) ? "present" : "value";
-        item = item.slice(verb[0].length);
+      if (verb) {
+        if (negatedBeforeVerb.test(item.slice(0, verb.index))) continue;
+        if (verb.index === 0) {
+          mode = /设置|设有|列有|具有/.test(verb[1]!) ? "present" : "value";
+          item = item.slice(verb[0].length);
+        }
       }
       const allowEmpty = optionalField.test(item);
       item = item.replace(/[（(][^）)]*(?:选填|留空|留白|非必填)[^）)]*[）)]/g, "")

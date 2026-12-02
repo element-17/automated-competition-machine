@@ -1956,15 +1956,24 @@ function formBlanks(
     ? { ...c, status: "unverified" as const } : c);
 }
 const unquote = (text: string) => text.trim().replace(/^[「“"'《]|[」”"'》]$/g, "");
-/** 按句读拆分复合规则；引号、书名号里的标点属于文件名等内容，不拆。 */
+/** 按句读拆分复合规则；引号、书名号里的标点以及数字千分位逗号（20,000,000）不拆。 */
 export function splitClauses(rule: string): string[] {
   const out: string[] = [];
   let depth = 0, current = "";
-  for (const ch of rule) {
+  for (let i = 0; i < rule.length; i++) {
+    const ch = rule[i]!;
     if ("“「《（(".includes(ch)) depth++;
     else if ("”」》）)".includes(ch)) depth = Math.max(0, depth - 1);
-    if (!depth && "，,；;。".includes(ch)) { out.push(current); current = ""; }
-    else current += ch;
+    const isThousandsComma =
+      (ch === "," || ch === "，") &&
+      i > 0 &&
+      i + 1 < rule.length &&
+      /\d/.test(rule[i - 1]!) &&
+      /^\d{3}(?:\D|$)/.test(rule.slice(i + 1));
+    if (!depth && !isThousandsComma && "，,；;。".includes(ch)) {
+      out.push(current);
+      current = "";
+    } else current += ch;
   }
   out.push(current);
   return out.map((x) => x.trim()).filter(Boolean);
