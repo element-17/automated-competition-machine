@@ -1172,30 +1172,47 @@ program
 async function workQueue(
   cfg: ReturnType<typeof loadConfig>,
   store: Store,
-  opts: { limit: number; budget: number; review?: boolean; competition?: string },
+  opts: {
+    limit: number;
+    budget: number;
+    concurrency?: number;
+    review?: boolean;
+    competition?: string;
+  },
 ) {
+  const concurrency = opts.concurrency ?? 1;
   if (
     !Number.isInteger(opts.limit) ||
     opts.limit < 1 ||
     !Number.isInteger(opts.budget) ||
-    opts.budget < 1
+    opts.budget < 1 ||
+    !Number.isInteger(concurrency) ||
+    concurrency < 1
   )
-    throw Error("limit 和 budget 必须为正整数");
-  let targetCompetitionId: string | undefined;
+    throw Error("limit、budget 和 concurrency 必须为正整数");
+  const targetCompetitionIds: string[] = [];
   if (opts.competition) {
-    const resolved = store.resolveEntityId(opts.competition);
-    if (!resolved) throw Error(`找不到赛事或任务 ID：${opts.competition}`);
-    targetCompetitionId =
-      resolved.kind === "competition"
-        ? resolved.id
-        : store.job(resolved.id).competitionId;
+    const rawIds = String(opts.competition)
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    for (const rawId of rawIds) {
+      const resolved = store.resolveEntityId(rawId);
+      if (!resolved) throw Error(`找不到赛事或任务 ID：${rawId}`);
+      const cid =
+        resolved.kind === "competition"
+          ? resolved.id
+          : store.job(resolved.id).competitionId;
+      if (!targetCompetitionIds.includes(cid)) targetCompetitionIds.push(cid);
+    }
   }
+  const hasTargets = targetCompetitionIds.length > 0;
   if (
     !store
       .queue()
       .some(
         (x: any) =>
-          (!targetCompetitionId || x.competitionId === targetCompetitionId) &&
+          (!hasTargets || targetCompetitionIds.includes(x.competitionId)) &&
           (x.state === "queued" || x.state === "processing"),
       )
   )
@@ -1205,38 +1222,50 @@ async function workQueue(
     throw Error(
       `赛事队列已保存，但模型不可用：请配置 ${reviewer.provider.apiKeyEnv}`,
     );
-  const progress = (e: {
-    agent: string;
-    model: string;
-    provider: string;
-    action: string;
-    raw?: string;
-    round?: number;
-    maxRounds?: number;
-    elapsedSeconds?: number;
-    budget?: { used: number; limit: number };
-  }) => {
-    console.error(
-      `[工作中] ${e.agent} Agent / ${e.provider} / ${e.model}：${e.action}${e.round ? ` | 第 ${e.round}/${e.maxRounds} 轮` : ""}${e.elapsedSeconds !== undefined ? ` | 已用 ${e.elapsedSeconds} 秒` : ""}${e.budget ? ` | 预算 ${e.budget.used}/${e.budget.limit}` : ""}`,
-    );
-    if (process.env.COMPETE_VERBOSE === "1" && e.raw !== undefined)
+  const makeProgress =
+    (tag?: string) =>
+    (e: {
+      agent: string;
+      model: string;
+      provider: string;
+      action: string;
+      raw?: string;
+      round?: number;
+      maxRounds?: number;
+      elapsedSeconds?: number;
+      budget?: { used: number; limit: number };
+    }) => {
+      const prefix = tag ? `[工作中:${tag}]` : "[工作中]";
       console.error(
-        `[${e.agent} Agent 原始返回]\n${e.raw.length > 30000 ? `${e.raw.slice(0, 30000)}\n…（返回过长，已截断；完整长度 ${e.raw.length} 字符）` : e.raw}\n[原始返回结束]`,
+        `${prefix} ${e.agent} Agent / ${e.provider} / ${e.model}：${e.action}${e.round ? ` | 第 ${e.round}/${e.maxRounds} 轮` : ""}${e.elapsedSeconds !== undefined ? ` | 已用 ${e.elapsedSeconds} 秒` : ""}${e.budget ? ` | 预算 ${e.budget.used}/${e.budget.limit}` : ""}`,
       );
-  };
-  const reviewed =
-    opts.review === false
-      ? []
-      : await screenQueue(
-          cfg,
-          store,
-          new OfficialGateway(cfg, store, undefined, {}, progress),
-          {
-            limit: opts.limit,
-            ...(targetCompetitionId ? { competitionId: targetCompetitionId } : {}),
-            onStart: (item) => console.log(`审核：${item.title}`),
-          },
+      if (process.env.COMPETE_VERBOSE === "1" && e.raw !== undefined)
+        console.error(
+          `[${e.agent} Agent 原始返回]\n${e.raw.length > 30000 ? `${e.raw.slice(0, 30000)}\n…（返回过长，已截断；完整长度 ${e.raw.length} 字符）` : e.raw}\n[原始返回结束]`,
         );
+    };
+  const reviewed: unknown[] = [];
+  if (opts.review !== false) {
+    const gw = new OfficialGateway(cfg, store, undefined, {}, makeProgress());
+    if (hasTargets) {
+      for (const cid of targetCompetitionIds) {
+        reviewed.push(
+          ...(await screenQueue(cfg, store, gw, {
+            limit: 1,
+            id: cid,
+            onStart: (item) => console.log(`审核：${item.title}`),
+          })),
+        );
+      }
+    } else {
+      reviewed.push(
+        ...(await screenQueue(cfg, store, gw, {
+          limit: opts.limit,
+          onStart: (item) => console.log(`审核：${item.title}`),
+        })),
+      );
+    }
+  }
   if (reviewed.length)
     console.log(
       `本次审核 ${reviewed.length} 场，只有审核通过的赛事会进入制作；其他结果可在队列查看。`,
@@ -1246,7 +1275,7 @@ async function workQueue(
       .queue()
       .some(
         (x: any) =>
-          (!targetCompetitionId || x.competitionId === targetCompetitionId) &&
+          (!hasTargets || targetCompetitionIds.includes(x.competitionId)) &&
           x.state === "queued" &&
           x.reviewStatus === "valid",
       )
@@ -1262,8 +1291,9 @@ async function workQueue(
   return processQueue(store, {
     limit: opts.limit,
     budget: opts.budget,
+    concurrency,
     dataDir: cfg.dataDir,
-    ...(targetCompetitionId ? { competitionId: targetCompetitionId } : {}),
+    ...(hasTargets ? { competitionIds: targetCompetitionIds } : {}),
     onStart: (task) => {
       const title = store.competition(task.competitionId).title;
       store.recordAudit({
@@ -1276,6 +1306,7 @@ async function workQueue(
         detail: {
           title,
           budget: opts.budget,
+          concurrency,
           summary: `${task.resume ? "恢复" : "开始"}自主制作《${title}》`,
         },
       });
@@ -1297,10 +1328,11 @@ async function workQueue(
       console.error(`任务 ${task.jobId} 未完成：${error}`);
     },
     run: async (task) => {
+      const tag = concurrency > 1 ? task.jobId.slice(0, 18) : undefined;
       const res = await runAutomatic(
         cfg,
         store,
-        new OfficialGateway(cfg, store, task.jobId, {}, progress),
+        new OfficialGateway(cfg, store, task.jobId, {}, makeProgress(tag)),
         task.jobId,
         task.resume,
       );
@@ -1323,10 +1355,11 @@ async function workQueue(
 }
 program
   .command("work")
-  .description("按顺序处理已持久化的赛事队列")
+  .description("处理已持久化的赛事队列（支持多赛事异步并发）")
   .option("--limit <number>", "本次最多处理的赛事数", Number, 3)
+  .option("--concurrency <number>", "异步并行处理的赛事数（默认 1，可设 2-4）", Number, 1)
   .option("--budget <calls>", "每场赛事预算单位（默认使用长任务设置）", Number)
-  .option("--competition <id>", "仅处理指定赛事 ID（支持前缀），不抢占其他排队项")
+  .option("--competition <ids>", "仅处理指定赛事 ID（支持前缀及逗号分隔多场），不抢占其他排队项")
   .option("--no-review", "跳过审核未审赛事，直接处理已通过审核的排队任务")
   .option("--interactive-gates", "在选题确认与素材注入节点启用 30 秒人机协同确认")
   .action(async (opts) => {

@@ -10,20 +10,31 @@ export async function processQueue(
   options: {
     limit: number;
     budget: number;
+    concurrency?: number;
     competitionId?: string;
+    competitionIds?: string[];
     dataDir?: string;
     run: (task: Task) => Promise<unknown>;
     onStart?: (task: Task) => void;
     onError?: (task: Task, error: string) => void;
   },
 ) {
+  const concurrency = options.concurrency ?? 1;
   if (
     !Number.isInteger(options.limit) ||
     options.limit < 1 ||
     !Number.isInteger(options.budget) ||
-    options.budget < 1
+    options.budget < 1 ||
+    !Number.isInteger(concurrency) ||
+    concurrency < 1
   )
-    throw Error("limit 和 budget 必须为正整数");
+    throw Error("limit、budget 和 concurrency 必须为正整数");
+  const targetList =
+    options.competitionIds && options.competitionIds.length
+      ? [...new Set(options.competitionIds)]
+      : options.competitionId
+        ? [options.competitionId]
+        : null;
   const owner = leaseOwner();
   store.acquireWorker(owner, LEASE_MS);
   const heartbeat = setInterval(() => {
@@ -46,11 +57,40 @@ export async function processQueue(
     result?: unknown;
     error?: string;
   }[] = [];
-  try {
-    store.expireQueueReviews(todayChina());
-    for (let i = 0; i < options.limit; i++) {
-      const task = store.claimQueue(owner, options.budget, options.competitionId);
-      if (!task) break;
+  let claimed = 0;
+  let targetCursor = 0;
+  let stopClaiming = false;
+  let fatalError: unknown = null;
+
+  const claimNext = (): Task | null => {
+    if (stopClaiming || claimed >= options.limit) return null;
+    if (targetList) {
+      while (targetCursor < targetList.length) {
+        const cid = targetList[targetCursor++]!;
+        const task = store.claimQueue(owner, options.budget, cid);
+        if (task) {
+          claimed++;
+          return task;
+        }
+      }
+      return null;
+    }
+    const task = store.claimQueue(owner, options.budget);
+    if (task) claimed++;
+    return task;
+  };
+
+  const workerLoop = async () => {
+    while (true) {
+      let task: Task | null;
+      try {
+        task = claimNext();
+      } catch (e) {
+        stopClaiming = true;
+        fatalError ??= e;
+        return;
+      }
+      if (!task) return;
       options.onStart?.(task);
       try {
         const result =
@@ -72,9 +112,16 @@ export async function processQueue(
             ? { result }
             : { error: state === "paused" ? "任务已暂停" : "任务已停止" }),
         });
-        if (state === "paused" || state === "stopped") break;
+        if (state === "paused" || state === "stopped") {
+          stopClaiming = true;
+          return;
+        }
       } catch (e) {
-        if (!store.heartbeatWorker(owner, LEASE_MS)) throw e;
+        if (!store.heartbeatWorker(owner, LEASE_MS)) {
+          stopClaiming = true;
+          fatalError ??= e;
+          return;
+        }
         const error = e instanceof Error ? e.message : String(e);
         const state = store.finishJob(task.jobId, "failed", error);
         store.finishQueue(owner, task.competitionId, state, error);
@@ -84,9 +131,23 @@ export async function processQueue(
           error,
         });
         options.onError?.(task, error);
-        if (state === "paused" || state === "stopped") break;
+        if (state === "paused" || state === "stopped") {
+          stopClaiming = true;
+          return;
+        }
       }
     }
+  };
+
+  try {
+    store.expireQueueReviews(todayChina());
+    const workerCount = Math.min(
+      concurrency,
+      options.limit,
+      targetList ? Math.max(1, targetList.length) : options.limit,
+    );
+    await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+    if (fatalError) throw fatalError;
     return processed;
   } finally {
     detach();

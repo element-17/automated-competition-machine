@@ -368,9 +368,16 @@ export function researchGraph(
           url: e.url,
           title: e.title,
           kind: e.kind,
-          text: e.text.slice(0, 18000),
+          text: e.text.slice(
+            0,
+            e.kind === "entry" ||
+              e.kind === "user" ||
+              /\.pdf(\?|$)/i.test(e.url)
+              ? 45000
+              : 18000,
+          ),
         }));
-      const prompt = `${Guard}\n读取来源并只输出一个 JSON 对象，字段必须为 title, edition, eligibility, deadline, ai_rules, scoring, deliverables, requires_idea, missing, citations, research。未知值用 null，不要猜测；冲突与未知记在 missing。deliverables 是数组，每项包含 type, quantity, formats(数组), limits(数组), naming, attachments(数组), submission, official_template；没有明确规定的项用 null 或空数组；不要制定模板。deliverables 只收录需要产出提交文件的参赛作品（论文、方案、设计、译文等）；线上报名、问卷填报、注册缴费这类流程性事项不是交付物，不要列入，也不要把“报名信息表”当成交付物。若赛事包含多个互斥赛道/组别（如“主体赛事 vs 揭榜挂帅专项赛”“图片类 vs 视频类”“小说 vs 散文”），只选取唯一一个最适合参赛者且可用文档/PPT/图片/软件完整交付的赛道收录其初赛必需交付物（避开纯视频/音频/实物/手写赛道，并在 missing 中注明已选赛道）；不要收录仅在特殊例外条件下才提交的文件（如“仅非首次参赛项目”“仅申请减员/退赛/申诉时”）。citations 为数组，每项包含 field、url、quote，其中 quote 必须逐字摘自该 url 的来源正文；每项已知规则尽量提供引用。research 必须为 {past_winners:[],past_works:[],judging:[],missing:[],benchmark:{winning_patterns:[],judge_preferences:[],overused_topics:[],differentiator_angles:[]}}，前三项为 {url,quote,title} 数组；仅当找到真实获奖名单时填 past_winners，仅找到实际公开作品、代码或展示时填 past_works，仅有奖项或标题不足以证明完整作品；评分依据填 judging。benchmark 仅基于实际抓取的评分细则和往届线索提炼抽象的评委偏好、高分结构特征、常见扎堆/饱和题材与差异化切入角度（不抄袭具体项目正文，没有依据的数组留空）。quote 必须逐字来自该 URL 正文；未找到就留空，不要猜测。requires_idea 对翻译等给定材料的任务为 false，不确定为 null。赛事：${c.title}\n用户情况：${JSON.stringify(cfg.profile)}\n来源：${JSON.stringify(sources)}`;
+      const prompt = `${Guard}\n读取来源并只输出一个 JSON 对象，字段必须为 title, edition, eligibility, deadline, ai_rules, scoring, deliverables, requires_idea, missing, citations, research。未知值用 null，不要猜测；冲突与未知记在 missing。deliverables 是数组，每项包含 type, quantity, formats(数组), limits(数组), naming, attachments(数组), submission, official_template；没有明确规定的项用 null 或空数组；不要制定模板。deliverables 只收录需要产出提交文件的参赛作品（论文、方案、设计、译文等）；线上报名、问卷填报、注册缴费这类流程性事项不是交付物，不要列入，也不要把“报名信息表”当成交付物。若赛事包含多个互斥赛道/组别/专项主题（如“主体赛事 vs 揭榜挂帅专项赛”“图片类 vs 视频类”“小说 vs 散文”“多个定向主题专项”），只选取唯一一个最适合参赛者、可用文档/PPT/图片/软件完整交付且每一项必交材料在来源中都有明确文件格式（如 JPG/PNG/PDF/DOCX/PPTX/ZIP/HTML 等）的赛道或专项收录其初赛必需交付物（避开纯视频/音频/实物/手写赛道，以及含格式未写明的文档/附件的专项，并在 missing 中注明已选赛道）；不要收录仅在特殊例外条件下才提交的文件（如“仅非首次参赛项目”“仅申请减员/退赛/申诉时”）。citations 为数组，每项包含 field、url、quote，其中 quote 必须逐字摘自该 url 的来源正文；每项已知规则尽量提供引用。research 必须为 {past_winners:[],past_works:[],judging:[],missing:[],benchmark:{winning_patterns:[],judge_preferences:[],overused_topics:[],differentiator_angles:[]}}，前三项为 {url,quote,title} 数组；仅当找到真实获奖名单时填 past_winners，仅找到实际公开作品、代码或展示时填 past_works，仅有奖项或标题不足以证明完整作品；评分依据填 judging。benchmark 仅基于实际抓取的评分细则和往届线索提炼抽象的评委偏好、高分结构特征、常见扎堆/饱和题材与差异化切入角度（不抄袭具体项目正文，没有依据的数组留空）。quote 必须逐字来自该 URL 正文；未找到就留空，不要猜测。requires_idea 对翻译等给定材料的任务为 false，不确定为 null。赛事：${c.title}\n用户情况：${JSON.stringify(cfg.profile)}\n来源：${JSON.stringify(sources)}`;
       let candidate = parseJSON(
         await gateway.generate("writer", prompt, "research"),
       );
