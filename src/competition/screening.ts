@@ -205,7 +205,9 @@ export async function screenQueue(
   const heartbeat = setInterval(() => {
     try {
       store.heartbeatWorker(owner, lease);
-    } catch {}
+    } catch {
+      // 忽略单次心跳失败（库关闭或短暂锁竞争）；租约到期后由下次心跳或新进程接管
+    }
   }, 15_000);
   heartbeat.unref();
   const detach = trackLeaseOnExit(() => {
@@ -244,7 +246,9 @@ export async function screenQueue(
             },
             { url: item.url, title: item.title },
           );
-        } catch {}
+        } catch {
+          // 队列项可能已被并发删除或数据库短暂不可用；保留下方结果上报并继续处理剩余队列
+        }
         results.push({
           competitionId: item.competitionId,
           decision: "needs_review",

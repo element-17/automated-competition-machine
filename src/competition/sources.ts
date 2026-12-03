@@ -239,7 +239,9 @@ async function fetchDocumentHttp(url: string, options: SourceOptions = {}): Prom
       const text = $(a).text().replace(/\s+/g, " ").trim();
       if (text && !links.some((x) => x.url === link))
         links.push({ url: link, title: text });
-    } catch {}
+    } catch {
+      // 跳过网页中非法的 href（如 javascript:/mailto: 或畸形相对地址）
+    }
   });
   const text = $("body").text().replace(/\s+/g, " ").trim();
   if (!text) throw Error("网页没有可提取的正文，可能需要浏览器或登录");

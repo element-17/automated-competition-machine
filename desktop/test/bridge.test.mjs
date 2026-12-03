@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -49,6 +50,11 @@ function callBridge(action, payload = {}) {
 
 test.after(() => {
   rmSync(tmpDir, { recursive: true, force: true });
+  try {
+    rmdirSync(sandboxRoot);
+  } catch {
+    // 并行测试仍在占用时保留沙箱根目录
+  }
 });
 
 test("dashboard & config_get work in isolated sandbox", () => {

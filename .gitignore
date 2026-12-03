@@ -6,7 +6,14 @@ bench-results/
 .env
 .env.*
 config/config.json
+config/config.json.bak*
+*.bak
+*.bak-*
+*.tmp
+*.swp
 *.log
+.DS_Store
+Thumbs.db
 
 # LangGraph API
 .langgraph_api
