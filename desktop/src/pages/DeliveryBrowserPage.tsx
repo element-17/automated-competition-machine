@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Globe, Mail, RefreshCw, Send } from "lucide-react";
 import { bridgeCall } from "../api/tauri";
+import { TabBar } from "../components/ui";
 import type {
   BrowserSessionItem,
   BrowserSettings,
@@ -8,9 +9,11 @@ import type {
   DeliverySettings,
   RecentJob,
 } from "../types";
-import { BrowserTab } from "./delivery/BrowserTab";
-import { DeliveryTab } from "./delivery/DeliveryTab";
-import { SmtpTab } from "./delivery/SmtpTab";
+import { BrowserActionsPanel } from "./delivery/BrowserActionsPanel";
+import { BrowserSessionsPanel } from "./delivery/BrowserSessionsPanel";
+import { DeliveryFormCard } from "./delivery/DeliveryFormCard";
+import { DeliveryReceiptsList } from "./delivery/DeliveryReceiptsList";
+import { SmtpSettingsForm } from "./delivery/SmtpSettingsForm";
 
 interface DeliveryBrowserPageProps {
   initialJobId?: string | null;
@@ -37,9 +40,14 @@ export function DeliveryBrowserPage({
   const [deliveryCfg, setDeliveryCfg] = useState<DeliverySettings | null>(null);
   const [emailReady, setEmailReady] = useState(false);
   const [hasSmtpPass, setHasSmtpPass] = useState(false);
-  const [selectedJobId, setSelectedJobId] = useState<string>(initialJobId || "");
+  const [selectedJobId, setSelectedJobId] = useState<string>(
+    initialJobId || "",
+  );
 
-  const [browserAvail, setBrowserAvail] = useState<Record<string, unknown> | null>(null);
+  const [browserAvail, setBrowserAvail] = useState<Record<
+    string,
+    unknown
+  > | null>(null);
   const [browserCfg, setBrowserCfg] = useState<BrowserSettings | null>(null);
   const [sessions, setSessions] = useState<BrowserSessionItem[]>([]);
 
@@ -90,91 +98,124 @@ export function DeliveryBrowserPage({
     loadAll();
   }, [loadAll, refreshSignal]);
 
+  const handleSaveBrowserCfg = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!browserCfg) return;
+    try {
+      await bridgeCall("save_browser", { browser: browserCfg });
+      onNotify("内置浏览器设置已保存", "success");
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleSaveSmtp = async (smtpPassword?: string) => {
+    if (!deliveryCfg) return;
+    try {
+      await bridgeCall("save_delivery", {
+        delivery: deliveryCfg,
+        smtpPassword,
+      });
+      onNotify("邮箱 SMTP 与交付设置已保存（授权码已安全写入 .env）", "success");
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleDeleteSession = async (name: string) => {
+    if (!window.confirm(`确认删除已保存的登录会话「${name}」？`)) return;
+    try {
+      await bridgeCall("browser_session_remove", { name });
+      onNotify(`已删除登录会话 ${name}`, "success");
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
   return (
     <div>
       <div className="toolbar">
-        <div
-          className="tablist"
-          role="tablist"
-          aria-label="交付与浏览器分区"
-          style={{ marginBlockEnd: 0 }}
-        >
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "deliver"}
-            onClick={() => setSubTab("deliver")}
-          >
-            <Send size={14} />
-            作品交付工作台
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "browser"}
-            onClick={() => setSubTab("browser")}
-          >
-            <Globe size={14} />
-            内置浏览器与登录态 ({sessions.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "smtp"}
-            onClick={() => setSubTab("smtp")}
-          >
-            <Mail size={14} />
-            发件邮箱 SMTP 与策略
-          </button>
-        </div>
+        <TabBar
+          ariaLabel="交付与浏览器分区"
+          value={subTab}
+          onChange={setSubTab}
+          items={[
+            {
+              id: "deliver",
+              label: "作品交付",
+              icon: <Send size={14} strokeWidth={1.5} />,
+            },
+            {
+              id: "browser",
+              label: "内置浏览器",
+              icon: <Globe size={14} strokeWidth={1.5} />,
+              count: sessions.length,
+            },
+            {
+              id: "smtp",
+              label: "发件邮箱 SMTP",
+              icon: <Mail size={14} strokeWidth={1.5} />,
+            },
+          ]}
+        />
 
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
+          className="icon-btn"
           onClick={loadAll}
           disabled={loading}
+          aria-label="刷新"
+          title="刷新"
         >
-          <RefreshCw size={14} />
-          刷新
+          <RefreshCw size={14} strokeWidth={1.5} />
         </button>
       </div>
 
       {subTab === "deliver" && (
-        <DeliveryTab
-          selectedJobId={selectedJobId}
-          onSelectJob={setSelectedJobId}
-          jobs={jobs}
-          deliveries={deliveries}
-          sessions={sessions}
-          emailReady={emailReady}
-          onLaunchCli={onLaunchCli}
-          onPreviewFile={onPreviewFile}
-          onNotify={onNotify}
-        />
+        <div className="grid-2">
+          <DeliveryFormCard
+            jobs={jobs}
+            sessions={sessions}
+            selectedJobId={selectedJobId}
+            emailReady={emailReady}
+            onSelectJob={setSelectedJobId}
+            onLaunchCli={onLaunchCli}
+            onNotify={onNotify}
+          />
+          <DeliveryReceiptsList
+            deliveries={deliveries}
+            onPreviewFile={onPreviewFile}
+            onNotify={onNotify}
+          />
+        </div>
       )}
 
       {subTab === "browser" && (
-        <BrowserTab
-          browserAvail={browserAvail}
-          browserCfg={browserCfg}
-          setBrowserCfg={setBrowserCfg}
-          sessions={sessions}
-          onLaunchCli={onLaunchCli}
-          onReload={loadAll}
-          onNotify={onNotify}
-        />
+        <div className="grid-2">
+          <BrowserActionsPanel onLaunchCli={onLaunchCli} />
+          <BrowserSessionsPanel
+            availability={browserAvail}
+            sessions={sessions}
+            browserCfg={browserCfg}
+            onChangeBrowserCfg={setBrowserCfg}
+            onSaveBrowserCfg={handleSaveBrowserCfg}
+            onDeleteSession={handleDeleteSession}
+            onCheckStatus={() =>
+              onLaunchCli("检查浏览器环境", ["browser-status"])
+            }
+          />
+        </div>
       )}
 
       {subTab === "smtp" && deliveryCfg && (
-        <SmtpTab
+        <SmtpSettingsForm
           deliveryCfg={deliveryCfg}
-          setDeliveryCfg={setDeliveryCfg}
           hasSmtpPass={hasSmtpPass}
-          onReload={loadAll}
-          onNotify={onNotify}
+          onChange={setDeliveryCfg}
+          onSave={handleSaveSmtp}
         />
       )}
     </div>

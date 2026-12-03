@@ -1,5 +1,7 @@
+import { useEffect, useState, type FormEvent } from "react";
 import { FolderOpen, Save } from "lucide-react";
 import { pickDirectory } from "../../api/tauri";
+import { KvItem } from "../../components/ui";
 import type { ColorSchemePreference } from "../../hooks/useTheme";
 import type { AppContext } from "../../types";
 
@@ -8,13 +10,11 @@ interface DesktopSectionProps {
   themePreference: ColorSchemePreference;
   systemDark: boolean;
   onThemeChange: (pref: ColorSchemePreference) => void;
-  engineDir: string;
-  setEngineDir: (v: string) => void;
-  configPathOverride: string;
-  setConfigPathOverride: (v: string) => void;
-  dataDirOverride: string;
-  setDataDirOverride: (v: string) => void;
-  onSavePaths: (e: React.FormEvent) => Promise<void>;
+  onSavePaths: (paths: {
+    engineDir: string;
+    configPath: string | null;
+    dataDir: string | null;
+  }) => Promise<void>;
 }
 
 export function DesktopSection({
@@ -22,14 +22,33 @@ export function DesktopSection({
   themePreference,
   systemDark,
   onThemeChange,
-  engineDir,
-  setEngineDir,
-  configPathOverride,
-  setConfigPathOverride,
-  dataDirOverride,
-  setDataDirOverride,
   onSavePaths,
 }: DesktopSectionProps) {
+  const [engineDir, setEngineDir] = useState(context?.engineDir || "");
+  const [configPathOverride, setConfigPathOverride] = useState(
+    context?.configPath || "",
+  );
+  const [dataDirOverride, setDataDirOverride] = useState(
+    context?.dataDir || "",
+  );
+
+  useEffect(() => {
+    if (context) {
+      setEngineDir(context.engineDir);
+      setConfigPathOverride(context.configPath || "");
+      setDataDirOverride(context.dataDir || "");
+    }
+  }, [context]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await onSavePaths({
+      engineDir,
+      configPath: configPathOverride || null,
+      dataDir: dataDirOverride || null,
+    });
+  };
+
   return (
     <div className="grid-2">
       <div className="panel">
@@ -64,12 +83,13 @@ export function DesktopSection({
         </div>
       </div>
 
-      <form className="panel" onSubmit={onSavePaths}>
+      <form className="panel" onSubmit={handleSubmit}>
         <h2 className="panel-title" style={{ marginBlockEnd: 6 }}>
           核心引擎连接与数据隔离配置
         </h2>
         <p className="panel-subtitle" style={{ marginBlockEnd: 14 }}>
-          桌面端完全独立于核心仓库目录运行；如需与并行测试环境隔离，可在此指定独立的 COMPETE_DATA_DIR 与 COMPETE_CONFIG。
+          桌面端完全独立于核心仓库目录运行；如需与并行测试环境隔离，可在此指定独立的
+          COMPETE_DATA_DIR 与 COMPETE_CONFIG。
         </p>
         <div className="form-grid">
           <div className="field field-full">
@@ -138,18 +158,17 @@ export function DesktopSection({
 
         {context && (
           <div className="kv-grid" style={{ marginBlockStart: 12 }}>
-            <div className="kv-item">
-              <span className="kv-label">Node 运行时</span>
-              <span className="kv-value mono">
-                {context.nodeVersion || "未检测到"}
-              </span>
-            </div>
-            <div className="kv-item">
-              <span className="kv-label">核心 CLI 构建产物</span>
-              <span className="kv-value">
-                {context.cliBuilt ? "dist/cli.js 已就绪" : "未找到 dist/cli.js"}
-              </span>
-            </div>
+            <KvItem
+              label="Node 运行时"
+              mono
+              value={context.nodeVersion || "未检测到"}
+            />
+            <KvItem
+              label="核心 CLI 构建产物"
+              value={
+                context.cliBuilt ? "dist/cli.js 已就绪" : "未找到 dist/cli.js"
+              }
+            />
           </div>
         )}
 

@@ -1,144 +1,173 @@
+/* Competition Studio v3 — Apple Liquid Glass Edition
+ * Powered by `rdev/liquid-glass-react` (real SVG optical displacement, RGB edge aberration,
+ * dynamic specular border refraction & cursor elasticity) paired with quiet high-legibility
+ * dashboard hierarchy (`dashboard-design` + `ui-ux-pro-max` + `modern-web-guidance`).
+ */
+
 :root {
   color-scheme: light dark;
 
-  --bg-app-light: #f4f6f9;
-  --bg-app-dark: #0d1117;
-  --bg-surface-light: #ffffff;
-  --bg-surface-dark: #151b23;
-  --bg-elevated-light: #f8fafc;
-  --bg-elevated-dark: #1c2430;
-  --bg-hover-light: #eef2f7;
-  --bg-hover-dark: #232d3b;
-  --bg-rail-light: #0f172a;
-  --bg-rail-dark: #090d12;
+  /* Luminous Atmospheric Surface Palette */
+  --page-l: #eef3fb;
+  --page-d: #070b14;
+  --side-l: rgb(255 255 255 / 0.56);
+  --side-d: rgb(18 24 38 / 0.58);
+  --card-l: rgb(255 255 255 / 0.66);
+  --card-d: rgb(22 29 45 / 0.62);
+  --card-solid-l: rgb(255 255 255 / 0.84);
+  --card-solid-d: rgb(24 31 48 / 0.82);
+  --soft-l: rgb(255 255 255 / 0.44);
+  --soft-d: rgb(255 255 255 / 0.06);
+  --hover-l: rgb(255 255 255 / 0.78);
+  --hover-d: rgb(255 255 255 / 0.11);
 
-  --border-light: #dde3ec;
-  --border-dark: #283344;
-  --border-strong-light: #c4cfde;
-  --border-strong-dark: #38465b;
+  /* Crisp Ink Hierarchy (>= 4.5:1 on every glass surface) */
+  --ink-l: #0f172a;
+  --ink-d: #f4f7fc;
+  --ink2-l: #334155;
+  --ink2-d: #c5d0e3;
+  --muted-l: #55637a;
+  --muted-d: #8b9bb5;
 
-  --text-primary-light: #0f172a;
-  --text-primary-dark: #edf2f7;
-  --text-secondary-light: #475569;
-  --text-secondary-dark: #94a3b8;
-  --text-muted-light: #64748b;
-  --text-muted-dark: #74849a;
+  /* Specular Glass Rims & Hairlines */
+  --line-l: rgb(15 23 42 / 0.085);
+  --line-d: rgb(255 255 255 / 0.11);
+  --line2-l: rgb(15 23 42 / 0.16);
+  --line2-d: rgb(255 255 255 / 0.2);
+  --glass-rim-l: rgb(255 255 255 / 0.85);
+  --glass-rim-d: rgb(255 255 255 / 0.22);
+  --glass-rim-soft-l: rgb(255 255 255 / 0.45);
+  --glass-rim-soft-d: rgb(255 255 255 / 0.08);
 
-  --accent-light: #1d4ed8;
-  --accent-dark: #60a5fa;
-  --accent-hover-light: #1e40af;
-  --accent-hover-dark: #93c5fd;
-  --accent-soft-light: #e0ecff;
-  --accent-soft-dark: #172a45;
-  --accent-on-light: #ffffff;
-  --accent-on-dark: #081222;
+  /* Apple Liquid Glass Semantic Accents */
+  --accent-l: #0a66ff;
+  --accent-d: #5ea0ff;
+  --on-accent-l: #ffffff;
+  --on-accent-d: #061024;
 
-  --emerald-light: #0f766e;
-  --emerald-dark: #34d399;
-  --emerald-bg-light: #e6f7f5;
-  --emerald-bg-dark: #102b28;
+  --up-l: #0d8a5e;
+  --up-d: #34d399;
+  --warn-l: #c27803;
+  --warn-d: #fbbf24;
+  --down-l: #d9384a;
+  --down-d: #ff6b78;
 
-  --amber-light: #b45309;
-  --amber-dark: #fbbf24;
-  --amber-bg-light: #fef3c7;
-  --amber-bg-dark: #2d220e;
+  --scrollbar-thumb-l: rgb(71 85 105 / 0.52);
+  --scrollbar-thumb-d: rgb(148 163 184 / 0.46);
+  --scrollbar-track-l: transparent;
+  --scrollbar-track-d: transparent;
 
-  --rose-light: #be123c;
-  --rose-dark: #fb7185;
-  --rose-bg-light: #ffe4e8;
-  --rose-bg-dark: #33141c;
+  /* Liquid Glass Interactive Capsule Tokens */
+  --lg-pill-bg-l: rgb(255 255 255 / 0.84);
+  --lg-pill-bg-d: rgb(26 36 58 / 0.56);
+  --lg-pill-bg-hover-l: rgb(255 255 255 / 0.95);
+  --lg-pill-bg-hover-d: rgb(40 54 84 / 0.72);
+  --lg-pill-ring-l: rgb(15 23 42 / 0.11);
+  --lg-pill-ring-d: rgb(255 255 255 / 0.17);
+  --lg-pill-glint-l: rgb(255 255 255 / 0.96);
+  --lg-pill-glint-d: rgb(255 255 255 / 0.28);
+  --lg-pill-drop-l: rgb(15 23 42 / 0.14);
+  --lg-pill-drop-d: rgb(0 0 0 / 0.46);
+  --lg-accent-top-l: rgb(26 124 255 / 0.92);
+  --lg-accent-top-d: rgb(66 138 255 / 0.84);
+  --lg-accent-bot-l: rgb(10 96 242 / 0.9);
+  --lg-accent-bot-d: rgb(37 99 235 / 0.8);
+  --lg-accent-glow-l: rgb(10 102 255 / 0.36);
+  --lg-accent-glow-d: rgb(59 130 246 / 0.44);
 
-  --cyan-light: #0369a1;
-  --cyan-dark: #38bdf8;
-  --cyan-bg-light: #e0f2fe;
-  --cyan-bg-dark: #11293b;
-
-  --scrollbar-thumb-light: #6e7b8d;
-  --scrollbar-thumb-dark: #75859b;
-  --scrollbar-track-light: #e7ecf2;
-  --scrollbar-track-dark: #151b23;
-
-  /* Default light values for browsers without light-dark() */
-  --bg-app: var(--bg-app-light);
-  --bg-surface: var(--bg-surface-light);
-  --bg-elevated: var(--bg-elevated-light);
-  --bg-hover: var(--bg-hover-light);
-  --bg-rail: var(--bg-rail-light);
-  --border: var(--border-light);
-  --border-strong: var(--border-strong-light);
-  --text-primary: var(--text-primary-light);
-  --text-secondary: var(--text-secondary-light);
-  --text-muted: var(--text-muted-light);
-  --accent: var(--accent-light);
-  --accent-hover: var(--accent-hover-light);
-  --accent-soft: var(--accent-soft-light);
-  --accent-on: var(--accent-on-light);
-  --emerald: var(--emerald-light);
-  --emerald-bg: var(--emerald-bg-light);
-  --amber: var(--amber-light);
-  --amber-bg: var(--amber-bg-light);
-  --rose: var(--rose-light);
-  --rose-bg: var(--rose-bg-light);
-  --cyan: var(--cyan-light);
-  --cyan-bg: var(--cyan-bg-light);
-  --scrollbar-thumb: var(--scrollbar-thumb-light);
-  --scrollbar-track: var(--scrollbar-track-light);
+  /* Light defaults fallback (browsers without light-dark()) */
+  --page: var(--page-l);
+  --side: var(--side-l);
+  --card: var(--card-l);
+  --card-solid: var(--card-solid-l);
+  --soft: var(--soft-l);
+  --hover: var(--hover-l);
+  --ink: var(--ink-l);
+  --ink2: var(--ink2-l);
+  --muted: var(--muted-l);
+  --line: var(--line-l);
+  --line2: var(--line2-l);
+  --glass-rim: var(--glass-rim-l);
+  --glass-rim-soft: var(--glass-rim-soft-l);
+  --accent: var(--accent-l);
+  --on-accent: var(--on-accent-l);
+  --up: var(--up-l);
+  --warn: var(--warn-l);
+  --down: var(--down-l);
+  --scrollbar-thumb: var(--scrollbar-thumb-l);
+  --scrollbar-track: var(--scrollbar-track-l);
+  --lg-pill-bg: var(--lg-pill-bg-l);
+  --lg-pill-bg-hover: var(--lg-pill-bg-hover-l);
+  --lg-pill-ring: var(--lg-pill-ring-l);
+  --lg-pill-glint: var(--lg-pill-glint-l);
+  --lg-pill-drop: var(--lg-pill-drop-l);
+  --lg-accent-top: var(--lg-accent-top-l);
+  --lg-accent-bot: var(--lg-accent-bot-l);
+  --lg-accent-glow: var(--lg-accent-glow-l);
 
   @media (prefers-color-scheme: dark) {
-    --bg-app: var(--bg-app-dark);
-    --bg-surface: var(--bg-surface-dark);
-    --bg-elevated: var(--bg-elevated-dark);
-    --bg-hover: var(--bg-hover-dark);
-    --bg-rail: var(--bg-rail-dark);
-    --border: var(--border-dark);
-    --border-strong: var(--border-strong-dark);
-    --text-primary: var(--text-primary-dark);
-    --text-secondary: var(--text-secondary-dark);
-    --text-muted: var(--text-muted-dark);
-    --accent: var(--accent-dark);
-    --accent-hover: var(--accent-hover-dark);
-    --accent-soft: var(--accent-soft-dark);
-    --accent-on: var(--accent-on-dark);
-    --emerald: var(--emerald-dark);
-    --emerald-bg: var(--emerald-bg-dark);
-    --amber: var(--amber-dark);
-    --amber-bg: var(--amber-bg-dark);
-    --rose: var(--rose-dark);
-    --rose-bg: var(--rose-bg-dark);
-    --cyan: var(--cyan-dark);
-    --cyan-bg: var(--cyan-bg-dark);
-    --scrollbar-thumb: var(--scrollbar-thumb-dark);
-    --scrollbar-track: var(--scrollbar-track-dark);
+    --page: var(--page-d);
+    --side: var(--side-d);
+    --card: var(--card-d);
+    --card-solid: var(--card-solid-d);
+    --soft: var(--soft-d);
+    --hover: var(--hover-d);
+    --ink: var(--ink-d);
+    --ink2: var(--ink2-d);
+    --muted: var(--muted-d);
+    --line: var(--line-d);
+    --line2: var(--line2-d);
+    --glass-rim: var(--glass-rim-d);
+    --glass-rim-soft: var(--glass-rim-soft-d);
+    --accent: var(--accent-d);
+    --on-accent: var(--on-accent-d);
+    --up: var(--up-d);
+    --warn: var(--warn-d);
+    --down: var(--down-d);
+    --scrollbar-thumb: var(--scrollbar-thumb-d);
+    --scrollbar-track: var(--scrollbar-track-d);
+    --lg-pill-bg: var(--lg-pill-bg-d);
+    --lg-pill-bg-hover: var(--lg-pill-bg-hover-d);
+    --lg-pill-ring: var(--lg-pill-ring-d);
+    --lg-pill-glint: var(--lg-pill-glint-d);
+    --lg-pill-drop: var(--lg-pill-drop-d);
+    --lg-accent-top: var(--lg-accent-top-d);
+    --lg-accent-bot: var(--lg-accent-bot-d);
+    --lg-accent-glow: var(--lg-accent-glow-d);
   }
 
   @supports (color: light-dark(white, black)) {
-    --bg-app: light-dark(var(--bg-app-light), var(--bg-app-dark));
-    --bg-surface: light-dark(var(--bg-surface-light), var(--bg-surface-dark));
-    --bg-elevated: light-dark(var(--bg-elevated-light), var(--bg-elevated-dark));
-    --bg-hover: light-dark(var(--bg-hover-light), var(--bg-hover-dark));
-    --bg-rail: light-dark(var(--bg-rail-light), var(--bg-rail-dark));
-    --border: light-dark(var(--border-light), var(--border-dark));
-    --border-strong: light-dark(var(--border-strong-light), var(--border-strong-dark));
-    --text-primary: light-dark(var(--text-primary-light), var(--text-primary-dark));
-    --text-secondary: light-dark(var(--text-secondary-light), var(--text-secondary-dark));
-    --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
-    --accent: light-dark(var(--accent-light), var(--accent-dark));
-    --accent-hover: light-dark(var(--accent-hover-light), var(--accent-hover-dark));
-    --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
-    --accent-on: light-dark(var(--accent-on-light), var(--accent-on-dark));
-    --emerald: light-dark(var(--emerald-light), var(--emerald-dark));
-    --emerald-bg: light-dark(var(--emerald-bg-light), var(--emerald-bg-dark));
-    --amber: light-dark(var(--amber-light), var(--amber-dark));
-    --amber-bg: light-dark(var(--amber-bg-light), var(--amber-bg-dark));
-    --rose: light-dark(var(--rose-light), var(--rose-dark));
-    --rose-bg: light-dark(var(--rose-bg-light), var(--rose-bg-dark));
-    --cyan: light-dark(var(--cyan-light), var(--cyan-dark));
-    --cyan-bg: light-dark(var(--cyan-bg-light), var(--cyan-bg-dark));
-    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
-    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+    --page: light-dark(var(--page-l), var(--page-d));
+    --side: light-dark(var(--side-l), var(--side-d));
+    --card: light-dark(var(--card-l), var(--card-d));
+    --card-solid: light-dark(var(--card-solid-l), var(--card-solid-d));
+    --soft: light-dark(var(--soft-l), var(--soft-d));
+    --hover: light-dark(var(--hover-l), var(--hover-d));
+    --ink: light-dark(var(--ink-l), var(--ink-d));
+    --ink2: light-dark(var(--ink2-l), var(--ink2-d));
+    --muted: light-dark(var(--muted-l), var(--muted-d));
+    --line: light-dark(var(--line-l), var(--line-d));
+    --line2: light-dark(var(--line2-l), var(--line2-d));
+    --glass-rim: light-dark(var(--glass-rim-l), var(--glass-rim-d));
+    --glass-rim-soft: light-dark(var(--glass-rim-soft-l), var(--glass-rim-soft-d));
+    --accent: light-dark(var(--accent-l), var(--accent-d));
+    --on-accent: light-dark(var(--on-accent-l), var(--on-accent-d));
+    --up: light-dark(var(--up-l), var(--up-d));
+    --warn: light-dark(var(--warn-l), var(--warn-d));
+    --down: light-dark(var(--down-l), var(--down-d));
+    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-l), var(--scrollbar-thumb-d));
+    --scrollbar-track: light-dark(var(--scrollbar-track-l), var(--scrollbar-track-d));
+    --lg-pill-bg: light-dark(var(--lg-pill-bg-l), var(--lg-pill-bg-d));
+    --lg-pill-bg-hover: light-dark(var(--lg-pill-bg-hover-l), var(--lg-pill-bg-hover-d));
+    --lg-pill-ring: light-dark(var(--lg-pill-ring-l), var(--lg-pill-ring-d));
+    --lg-pill-glint: light-dark(var(--lg-pill-glint-l), var(--lg-pill-glint-d));
+    --lg-pill-drop: light-dark(var(--lg-pill-drop-l), var(--lg-pill-drop-d));
+    --lg-accent-top: light-dark(var(--lg-accent-top-l), var(--lg-accent-top-d));
+    --lg-accent-bot: light-dark(var(--lg-accent-bot-l), var(--lg-accent-bot-d));
+    --lg-accent-glow: light-dark(var(--lg-accent-glow-l), var(--lg-accent-glow-d));
   }
 
-  /* Reflect manual <meta name="color-scheme"> override back into CSS cascade */
+  /* Reflect manual <meta name="color-scheme"> override into CSS cascade */
   &:has(> head > meta[name="color-scheme"][content="dark"]) {
     color-scheme: dark;
   }
@@ -146,13 +175,32 @@
     color-scheme: light;
   }
 
+  /* Glass Depth & Specular Shadows */
+  --shadow-glass:
+    0 12px 32px -12px rgb(15 23 42 / 0.16),
+    0 2px 6px -1px rgb(15 23 42 / 0.06),
+    inset 0 1px 0 0 var(--glass-rim),
+    inset 0 0 0 1px var(--glass-rim-soft);
+  --shadow-tile:
+    0 6px 18px -8px rgb(15 23 42 / 0.14),
+    inset 0 1px 0 0 var(--glass-rim),
+    inset 0 0 0 1px var(--glass-rim-soft);
+  --shadow-pop:
+    0 24px 60px -12px rgb(6 12 28 / 0.38),
+    inset 0 1px 0 0 var(--glass-rim),
+    inset 0 0 0 1px var(--glass-rim-soft);
+
+  --r-xs: 8px;
+  --r-sm: 11px;
+  --r-md: 15px;
+  --r-lg: 22px;
+  --r-xl: 26px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+
   accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-  --font-sans: "Segoe UI Variable", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
 }
 
 *,
@@ -168,42 +216,22 @@ body,
   padding: 0;
   height: 100%;
   overflow: hidden;
+  background: var(--page);
+  color: var(--ink);
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.5;
-  background: var(--bg-app);
-  color: var(--text-primary);
+  line-height: 1.45;
+  letter-spacing: -0.012em;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Standard scrollbars with 3:1+ contrast & legacy fallback */
-.scroller {
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
-  scrollbar-width: thin;
-}
-
-@supports not (scrollbar-color: auto) {
-  .scroller {
-    scrollbar-width: auto;
-  }
-  .scroller::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  .scroller::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 999px;
-  }
-  .scroller::-webkit-scrollbar-track {
-    background: var(--scrollbar-track);
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }
 
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
-
-.mono {
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-}

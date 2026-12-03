@@ -1,38 +1,45 @@
+import { useState, type FormEvent } from "react";
 import { Save } from "lucide-react";
+import { PasswordInput } from "../../components/ui";
 import type { SearchSettings } from "../../types";
 
 interface SearchSectionProps {
   search: SearchSettings;
-  setSearch: (next: SearchSettings) => void;
   hasBraveKey: boolean;
-  braveKey: string;
-  setBraveKey: (v: string) => void;
   queriesText: string;
-  setQueriesText: (v: string) => void;
   sourcesText: string;
-  setSourcesText: (v: string) => void;
-  onSave: (e: React.FormEvent) => Promise<void>;
+  onChangeSearch: (next: SearchSettings) => void;
+  onChangeQueriesText: (value: string) => void;
+  onChangeSourcesText: (value: string) => void;
+  onSave: (braveApiKey?: string) => Promise<void>;
 }
 
 export function SearchSection({
   search,
-  setSearch,
   hasBraveKey,
-  braveKey,
-  setBraveKey,
   queriesText,
-  setQueriesText,
   sourcesText,
-  setSourcesText,
+  onChangeSearch,
+  onChangeQueriesText,
+  onChangeSourcesText,
   onSave,
 }: SearchSectionProps) {
+  const [braveKey, setBraveKey] = useState("");
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await onSave(braveKey.trim() || undefined);
+    setBraveKey("");
+  };
+
   return (
-    <form className="panel" onSubmit={onSave}>
+    <form className="panel" onSubmit={handleSubmit}>
       <div className="panel-header">
         <div>
           <h2 className="panel-title">赛事发现搜索源与监测列表</h2>
           <p className="panel-subtitle">
-            支持 Brave Search API、自建 SearXNG（需开启 JSON 格式）或仅监测高校官方通知页。
+            支持 Brave Search API、自建 SearXNG（需开启 JSON
+            格式）或仅监测高校官方通知页。
           </p>
         </div>
         <button type="submit" className="btn btn-primary btn-sm">
@@ -49,7 +56,7 @@ export function SearchSection({
             className="select"
             value={search.provider}
             onChange={(e) =>
-              setSearch({
+              onChangeSearch({
                 ...search,
                 provider: e.target.value as "brave" | "searxng" | "sources",
               })
@@ -64,15 +71,16 @@ export function SearchSection({
         {search.provider === "brave" && (
           <div className="field">
             <label htmlFor="srch-brave-key">
-              BRAVE_SEARCH_API_KEY（写入 .env，{hasBraveKey ? "已配置" : "未配置"}）
+              BRAVE_SEARCH_API_KEY（写入 .env，
+              {hasBraveKey ? "已配置" : "未配置"}）
             </label>
-            <input
+            <PasswordInput
               id="srch-brave-key"
-              type="password"
-              className="input mono"
               value={braveKey}
-              onChange={(e) => setBraveKey(e.target.value)}
-              placeholder={hasBraveKey ? "••••••••（留空不变）" : "输入 Brave API Key"}
+              onChange={setBraveKey}
+              placeholder={
+                hasBraveKey ? "••••••••（留空不变）" : "输入 Brave API Key"
+              }
             />
           </div>
         )}
@@ -86,7 +94,9 @@ export function SearchSection({
               required
               className="input mono"
               value={search.url || ""}
-              onChange={(e) => setSearch({ ...search, url: e.target.value })}
+              onChange={(e) =>
+                onChangeSearch({ ...search, url: e.target.value })
+              }
               placeholder="http://127.0.0.1:8080"
             />
           </div>
@@ -99,7 +109,7 @@ export function SearchSection({
             className="select"
             value={search.timeRange}
             onChange={(e) =>
-              setSearch({
+              onChangeSearch({
                 ...search,
                 timeRange: e.target.value as SearchSettings["timeRange"],
               })
@@ -123,7 +133,7 @@ export function SearchSection({
             className="input"
             value={search.pages}
             onChange={(e) =>
-              setSearch({ ...search, pages: Number(e.target.value) || 2 })
+              onChangeSearch({ ...search, pages: Number(e.target.value) || 2 })
             }
           />
         </div>
@@ -138,7 +148,7 @@ export function SearchSection({
             className="input"
             value={search.queriesPerRun}
             onChange={(e) =>
-              setSearch({
+              onChangeSearch({
                 ...search,
                 queriesPerRun: Number(e.target.value) || 8,
               })
@@ -156,7 +166,10 @@ export function SearchSection({
             className="input"
             value={search.perHost}
             onChange={(e) =>
-              setSearch({ ...search, perHost: Number(e.target.value) || 4 })
+              onChangeSearch({
+                ...search,
+                perHost: Number(e.target.value) || 4,
+              })
             }
           />
         </div>
@@ -167,7 +180,7 @@ export function SearchSection({
               type="checkbox"
               checked={search.screen}
               onChange={(e) =>
-                setSearch({ ...search, screen: e.target.checked })
+                onChangeSearch({ ...search, screen: e.target.checked })
               }
             />
             <span>
@@ -179,7 +192,10 @@ export function SearchSection({
               type="checkbox"
               checked={search.socialPlatforms}
               onChange={(e) =>
-                setSearch({ ...search, socialPlatforms: e.target.checked })
+                onChangeSearch({
+                  ...search,
+                  socialPlatforms: e.target.checked,
+                })
               }
             />
             <span>
@@ -189,23 +205,27 @@ export function SearchSection({
         </div>
 
         <div className="field field-full">
-          <label htmlFor="srch-queries">自定义搜索词（每行一条，每次发现优先使用）</label>
+          <label htmlFor="srch-queries">
+            自定义搜索词（每行一条，每次发现优先使用）
+          </label>
           <textarea
             id="srch-queries"
             className="textarea"
             value={queriesText}
-            onChange={(e) => setQueriesText(e.target.value)}
+            onChange={(e) => onChangeQueriesText(e.target.value)}
             placeholder="全国大学生 人工智能 创新大赛 通知&#10;大学生 数据可视化 大赛 征集"
           />
         </div>
 
         <div className="field field-full">
-          <label htmlFor="srch-sources">固定监测高校/主办方通知列表页 URL（每行一条）</label>
+          <label htmlFor="srch-sources">
+            固定监测高校/主办方通知列表页 URL（每行一条）
+          </label>
           <textarea
             id="srch-sources"
             className="textarea mono"
             value={sourcesText}
-            onChange={(e) => setSourcesText(e.target.value)}
+            onChange={(e) => onChangeSourcesText(e.target.value)}
             placeholder="https://jwc.example.edu.cn/..."
           />
         </div>

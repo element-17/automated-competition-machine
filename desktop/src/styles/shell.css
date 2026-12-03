@@ -1,0 +1,272 @@
+/* ==========================================================================
+   APP SHELL — Floating Liquid Glass Sidebar + Main Viewport
+   ========================================================================== */
+.app-shell {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 248px 1fr;
+  height: 100vh;
+  overflow: hidden;
+  padding: 12px 12px 12px 12px;
+  gap: 12px;
+}
+
+.nav-rail {
+  position: relative;
+  background: var(--side);
+  backdrop-filter: blur(32px) saturate(185%);
+  -webkit-backdrop-filter: blur(32px) saturate(185%);
+  color: var(--ink2);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-glass);
+  user-select: none;
+  overflow: hidden;
+}
+
+/* Specular diagonal glass rim highlight mirroring rdev/liquid-glass-react */
+.nav-rail::before,
+.panel::before,
+.tile-shell::before,
+.topbar-glass::before,
+.table-wrap:not(.is-embedded)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    138deg,
+    var(--glass-rim) 0%,
+    transparent 36%,
+    transparent 64%,
+    var(--glass-rim-soft) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.nav-list {
+  flex: 1;
+  padding: 14px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow-y: auto;
+}
+
+.nav-group-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 12px 10px 5px;
+  letter-spacing: 0.03em;
+}
+
+.nav-group-label:first-child {
+  padding-top: 4px;
+}
+
+.nav-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--ink2);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.nav-item:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.nav-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.nav-item.is-active {
+  background: var(--card-solid);
+  color: var(--ink);
+  border-color: var(--line);
+  box-shadow:
+    0 4px 14px -4px rgb(15 23 42 / 0.14),
+    inset 0 1px 0 var(--glass-rim);
+}
+
+.nav-item-count {
+  margin-inline-start: auto;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-item-count.is-alert {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  color: var(--warn);
+}
+
+.nav-footer {
+  padding: 12px 12px 14px;
+  border-block-start: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.engine-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink2);
+  padding: 4px 6px;
+}
+
+.nav-footer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 4px;
+}
+
+.status-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex-shrink: 0;
+}
+
+.status-led.ok {
+  background: var(--up);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--up) 65%, transparent);
+}
+
+.status-led.warn {
+  background: var(--warn);
+}
+
+.status-led.err {
+  background: var(--down);
+}
+
+/* ==========================================================================
+   MAIN COLUMN & FLOATING LIQUID GLASS HEADER
+   ========================================================================== */
+.main-column {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  gap: 10px;
+}
+
+.topbar-glass {
+  position: relative;
+  height: 60px;
+  flex-shrink: 0;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-radius: var(--r-lg);
+  background: var(--card);
+  backdrop-filter: blur(30px) saturate(185%);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-glass);
+  z-index: 5;
+}
+
+.topbar-title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topbar-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.topbar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink2);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  white-space: nowrap;
+}
+
+.topbar-pill.is-live {
+  color: var(--up);
+  border-color: color-mix(in srgb, var(--up) 30%, transparent);
+  background: color-mix(in srgb, var(--up) 10%, transparent);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.workspace-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 6px 20px 2px;
+}
+
+.page-wrap {
+  width: 100%;
+  max-width: 1520px;
+  margin: 0 auto;
+}
+
+.page-wrap.is-narrow {
+  max-width: 1180px;
+}
+
+@media (min-width: 1800px) {
+  .page-wrap:not(.is-narrow) {
+    max-width: 1680px;
+  }
+}
+

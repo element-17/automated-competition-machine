@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import http from "node:http";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -219,4 +220,217 @@ test("agents_overview, prompt save/reset, browser_overview, and deliveries_overv
 
   const delOverview = callBridge("deliveries_overview");
   assert.ok(Array.isArray(delOverview.deliveries));
+});
+
+function callBridgeAsync(action, payload = {}, extraEnv = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(process.execPath, [bridgeScript, action], {
+      cwd: engineDir,
+      env: {
+        ...process.env,
+        COMPETE_DATA_DIR: dataDir,
+        COMPETE_CONFIG: configPath,
+        COMPETE_ENV_FILE: envFile,
+        FORCE_COLOR: "0",
+        ...extraEnv,
+      },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk.toString();
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString();
+    });
+    child.on("error", rejectPromise);
+    child.on("close", (code) => {
+      if (code !== 0) {
+        rejectPromise(
+          new Error(`bridge [${action}] exit ${code}: ${stdout} ${stderr}`),
+        );
+        return;
+      }
+      try {
+        const parsed = JSON.parse(stdout.trim());
+        if (!parsed.ok) {
+          rejectPromise(new Error(parsed.error || "bridge error"));
+          return;
+        }
+        resolvePromise(parsed.data);
+      } catch (err) {
+        rejectPromise(err);
+      }
+    });
+    child.stdin.end(JSON.stringify(payload), "utf8");
+  });
+}
+
+test("provider_models & test_model work across openai, anthropic, and gemini endpoints", async () => {
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const urlPath = (req.url || "/").split("?")[0];
+
+    if (req.method === "GET" && urlPath === "/v1/models") {
+      if (req.headers["x-api-key"] === "ant-key") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.headers.authorization === "Bearer oai-key") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: [{ id: "gpt-5.4", owned_by: "openai" }, { id: "o4-mini" }],
+          }),
+        );
+        return;
+      }
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "invalid api key" } }));
+      return;
+    }
+
+    if (req.method === "GET" && urlPath === "/v1beta/models") {
+      assert.equal(req.headers["x-goog-api-key"], "gem-key");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          models: [
+            {
+              name: "models/gemini-2.5-pro",
+              displayName: "Gemini 2.5 Pro",
+              supportedGenerationMethods: ["generateContent"],
+            },
+          ],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/v1/chat/completions") {
+      const parsed = JSON.parse(bodyText || "{}");
+      if (parsed.model === "gpt-5.4" && parsed.max_tokens !== undefined) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: { message: "Unsupported parameter: max_tokens. Use max_completion_tokens instead." },
+          }),
+        );
+        return;
+      }
+      if (parsed.model === "missing-model") {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "model_not_found" } }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: "OK" }, finish_reason: "stop" }],
+        }),
+      );
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/v1/messages") {
+      assert.equal(req.headers["x-api-key"], "ant-key");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ content: [{ type: "text", text: "OK" }] }));
+      return;
+    }
+
+    if (req.method === "POST" && urlPath === "/v1beta/models/gemini-2.5-pro:generateContent") {
+      assert.equal(req.headers["x-goog-api-key"], "gem-key");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "OK" }] } }],
+        }),
+      );
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    const oaiModels = await callBridgeAsync("provider_models", {
+      protocol: "openai",
+      baseURL: `${base}/v1`,
+      apiKey: "oai-key",
+    });
+    assert.deepEqual(
+      oaiModels.models.map((m) => m.id),
+      ["gpt-5.4", "o4-mini"],
+    );
+
+    const antModels = await callBridgeAsync("provider_models", {
+      protocol: "anthropic",
+      baseURL: base,
+      apiKey: "ant-key",
+    });
+    assert.equal(antModels.models[0].id, "claude-sonnet-4-5");
+
+    const gemModels = await callBridgeAsync("provider_models", {
+      protocol: "gemini",
+      baseURL: base,
+      apiKey: "gem-key",
+    });
+    assert.equal(gemModels.models[0].id, "gemini-2.5-pro");
+
+    // OpenAI max_completion_tokens automatic fallback
+    const oaiProbe = await callBridgeAsync("test_model", {
+      protocol: "openai",
+      baseURL: `${base}/v1`,
+      apiKey: "oai-key",
+      model: "gpt-5.4",
+    });
+    assert.equal(oaiProbe.reachable, true);
+    assert.equal(oaiProbe.replyPreview, "OK");
+
+    // OpenAI 404 model_not_found
+    const failProbe = await callBridgeAsync("test_model", {
+      protocol: "openai",
+      baseURL: `${base}/v1`,
+      apiKey: "oai-key",
+      model: "missing-model",
+    });
+    assert.equal(failProbe.reachable, false);
+    assert.match(failProbe.error, /model_not_found/);
+
+    // Anthropic live probe
+    const antProbe = await callBridgeAsync("test_model", {
+      protocol: "anthropic",
+      baseURL: base,
+      apiKey: "ant-key",
+      model: "claude-sonnet-4-5",
+    });
+    assert.equal(antProbe.reachable, true);
+
+    // Gemini live probe
+    const gemProbe = await callBridgeAsync("test_model", {
+      protocol: "gemini",
+      baseURL: base,
+      apiKey: "gem-key",
+      model: "gemini-2.5-pro",
+    });
+    assert.equal(gemProbe.reachable, true);
+  } finally {
+    server.close();
+  }
 });

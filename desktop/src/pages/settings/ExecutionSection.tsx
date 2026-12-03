@@ -1,23 +1,24 @@
+import type { FormEvent } from "react";
 import { Save } from "lucide-react";
 import type { ExecutionSettings, QualitySettings } from "../../types";
 
 interface ExecutionSectionProps {
   execution: ExecutionSettings;
-  setExecution: (next: ExecutionSettings) => void;
   maxCalls: number;
-  setMaxCalls: (n: number) => void;
   quality: QualitySettings;
-  setQuality: (next: QualitySettings) => void;
-  onSave: (e: React.FormEvent) => Promise<void>;
+  onChangeExecution: (next: ExecutionSettings) => void;
+  onChangeMaxCalls: (value: number) => void;
+  onChangeQuality: (next: QualitySettings) => void;
+  onSave: (e: FormEvent) => void;
 }
 
 export function ExecutionSection({
   execution,
-  setExecution,
   maxCalls,
-  setMaxCalls,
   quality,
-  setQuality,
+  onChangeExecution,
+  onChangeMaxCalls,
+  onChangeQuality,
   onSave,
 }: ExecutionSectionProps) {
   return (
@@ -48,7 +49,7 @@ export function ExecutionSection({
             min={1}
             className="input"
             value={maxCalls}
-            onChange={(e) => setMaxCalls(Number(e.target.value) || 80)}
+            onChange={(e) => onChangeMaxCalls(Number(e.target.value) || 80)}
           />
         </div>
         <div className="field">
@@ -61,7 +62,7 @@ export function ExecutionSection({
             className="input"
             value={execution.productionRounds}
             onChange={(e) =>
-              setExecution({
+              onChangeExecution({
                 ...execution,
                 productionRounds: Number(e.target.value) || 4,
               })
@@ -78,7 +79,7 @@ export function ExecutionSection({
             className="input"
             value={execution.plannerRounds}
             onChange={(e) =>
-              setExecution({
+              onChangeExecution({
                 ...execution,
                 plannerRounds: Number(e.target.value) || 3,
               })
@@ -95,7 +96,7 @@ export function ExecutionSection({
             className="input"
             value={execution.researchRounds}
             onChange={(e) =>
-              setExecution({
+              onChangeExecution({
                 ...execution,
                 researchRounds: Number(e.target.value) || 3,
               })
@@ -112,7 +113,7 @@ export function ExecutionSection({
             className="input"
             value={execution.requestTimeoutSeconds}
             onChange={(e) =>
-              setExecution({
+              onChangeExecution({
                 ...execution,
                 requestTimeoutSeconds: Number(e.target.value) || 300,
               })
@@ -129,7 +130,7 @@ export function ExecutionSection({
             className="input"
             value={execution.requestAttempts}
             onChange={(e) =>
-              setExecution({
+              onChangeExecution({
                 ...execution,
                 requestAttempts: Number(e.target.value) || 3,
               })
@@ -146,7 +147,7 @@ export function ExecutionSection({
             className="input"
             value={execution.maxOutputTokens}
             onChange={(e) =>
-              setExecution({
+              onChangeExecution({
                 ...execution,
                 maxOutputTokens: Number(e.target.value) || 32000,
               })
@@ -158,7 +159,7 @@ export function ExecutionSection({
       <hr
         style={{
           border: 0,
-          borderTop: "1px solid var(--border)",
+          borderTop: "1px solid var(--line)",
           margin: "20px 0",
         }}
       />
@@ -177,7 +178,10 @@ export function ExecutionSection({
             className="input"
             value={quality.minScore}
             onChange={(e) =>
-              setQuality({ ...quality, minScore: Number(e.target.value) || 82 })
+              onChangeQuality({
+                ...quality,
+                minScore: Number(e.target.value) || 82,
+              })
             }
           />
         </div>
@@ -191,7 +195,7 @@ export function ExecutionSection({
             className="input"
             value={quality.polishRounds}
             onChange={(e) =>
-              setQuality({
+              onChangeQuality({
                 ...quality,
                 polishRounds: Number(e.target.value) || 0,
               })
@@ -204,7 +208,10 @@ export function ExecutionSection({
               type="checkbox"
               checked={quality.rubricScoring}
               onChange={(e) =>
-                setQuality({ ...quality, rubricScoring: e.target.checked })
+                onChangeQuality({
+                  ...quality,
+                  rubricScoring: e.target.checked,
+                })
               }
             />
             <span>启用两级评委打分卡与低分维度定向精修</span>
@@ -214,7 +221,7 @@ export function ExecutionSection({
               type="checkbox"
               checked={quality.simulation}
               onChange={(e) =>
-                setQuality({ ...quality, simulation: e.target.checked })
+                onChangeQuality({ ...quality, simulation: e.target.checked })
               }
             />
             <span>启用数值仿真沙箱校验定量指标</span>
@@ -224,7 +231,10 @@ export function ExecutionSection({
               type="checkbox"
               checked={quality.interactiveGates}
               onChange={(e) =>
-                setQuality({ ...quality, interactiveGates: e.target.checked })
+                onChangeQuality({
+                  ...quality,
+                  interactiveGates: e.target.checked,
+                })
               }
             />
             <span>默认启用人机协同确认卡点 (interactiveGates)</span>

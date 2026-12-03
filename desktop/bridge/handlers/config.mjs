@@ -1,8 +1,13 @@
 /**
- * 桥接动作：Agent/模型/提示词与系统配置读写。
+ * 桥接动作：Agent/模型/提示词、模型探测与系统配置读写。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  fetchProviderModels,
+  probeModelAvailability,
+  resolveProviderProbe,
+} from "../provider-probe.mjs";
 
 export function configHandlers(ctx) {
   const {
@@ -66,10 +71,24 @@ export function configHandlers(ctx) {
     save_env_key(payload) {
       const name = String(payload?.name || "").trim();
       const value = String(payload?.value || "").trim();
-      if (!name) throw new Error("缺少环境变量名");
+      if (!name) throw new Error("缺少密钥槽位标识");
       if (!value) throw new Error("密钥不能为空");
       saveKeySafe(name, value);
       return { name, saved: true };
+    },
+
+    async provider_models(payload) {
+      const cfg = configMod.loadConfig(cfgPath);
+      const probe = resolveProviderProbe(cfg, modelsMod, payload);
+      return fetchProviderModels(probe);
+    },
+
+    async test_model(payload) {
+      const cfg = configMod.loadConfig(cfgPath);
+      const model = String(payload?.model || "").trim();
+      if (!model) throw new Error("请填写要测试的模型 ID");
+      const probe = resolveProviderProbe(cfg, modelsMod, payload);
+      return probeModelAvailability(probe, model);
     },
 
     save_prompt(payload) {

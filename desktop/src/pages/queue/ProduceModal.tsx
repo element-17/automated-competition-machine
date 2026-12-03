@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { pickFiles } from "../../api/tauri";
 import { ModalDialog } from "../../components/ModalDialog";
 
@@ -17,13 +17,17 @@ export function ProduceModal({
   onLaunchCli,
   onNotify,
 }: ProduceModalProps) {
-  const [produceType, setProduceType] = useState<"auto" | "report" | "translation">("auto");
+  const [produceType, setProduceType] = useState<
+    "auto" | "report" | "translation"
+  >("auto");
   const [produceSource, setProduceSource] = useState("");
-  const [produceFormat, setProduceFormat] = useState<"docx" | "md" | "txt">("docx");
+  const [produceFormat, setProduceFormat] = useState<"docx" | "md" | "txt">(
+    "docx",
+  );
   const [produceTargetLang, setProduceTargetLang] = useState("");
   const [produceInstructions, setProduceInstructions] = useState("");
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!competitionId || !produceSource.trim()) return;
     const args = [
@@ -35,9 +39,12 @@ export function ProduceModal({
       produceFormat,
     ];
     if (produceType !== "auto") args.push("--type", produceType);
-    if (produceTargetLang.trim()) args.push("--target", produceTargetLang.trim());
-    if (produceInstructions.trim())
+    if (produceTargetLang.trim()) {
+      args.push("--target", produceTargetLang.trim());
+    }
+    if (produceInstructions.trim()) {
       args.push("--instructions", produceInstructions.trim());
+    }
     onClose();
     try {
       await onLaunchCli("手动制作作品 (produce)", args);
@@ -87,7 +94,9 @@ export function ProduceModal({
               className="select"
               value={produceType}
               onChange={(e) =>
-                setProduceType(e.target.value as "auto" | "report" | "translation")
+                setProduceType(
+                  e.target.value as "auto" | "report" | "translation",
+                )
               }
             >
               <option value="auto">自动识别</option>
@@ -131,7 +140,11 @@ export function ProduceModal({
           </div>
         </div>
         <div className="modal-actions-row" style={{ marginBlockStart: 16 }}>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onClose}
+          >
             取消
           </button>
           <button type="submit" className="btn btn-primary">

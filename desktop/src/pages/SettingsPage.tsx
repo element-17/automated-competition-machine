@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { RefreshCw, Search, Sliders, User, Wrench } from "lucide-react";
 import { bridgeCall, setEnginePaths } from "../api/tauri";
+import { TabBar } from "../components/ui";
 import type { ColorSchemePreference } from "../hooks/useTheme";
 import type {
   AppContext,
@@ -44,27 +45,10 @@ export function SettingsPage({
   const [search, setSearch] = useState<SearchSettings | null>(null);
   const [queriesText, setQueriesText] = useState("");
   const [sourcesText, setSourcesText] = useState("");
-  const [braveKey, setBraveKey] = useState("");
 
   const [execution, setExecution] = useState<ExecutionSettings | null>(null);
   const [maxCalls, setMaxCalls] = useState(80);
   const [quality, setQuality] = useState<QualitySettings | null>(null);
-
-  const [engineDir, setEngineDir] = useState(context?.engineDir || "");
-  const [configPathOverride, setConfigPathOverride] = useState(
-    context?.configPath || "",
-  );
-  const [dataDirOverride, setDataDirOverride] = useState(
-    context?.dataDir || "",
-  );
-
-  useEffect(() => {
-    if (context) {
-      setEngineDir(context.engineDir);
-      setConfigPathOverride(context.configPath || "");
-      setDataDirOverride(context.dataDir || "");
-    }
-  }, [context]);
 
   const loadConfigData = useCallback(async () => {
     setLoading(true);
@@ -89,7 +73,7 @@ export function SettingsPage({
     loadConfigData();
   }, [loadConfigData, refreshSignal]);
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
     try {
       await bridgeCall("save_profile", { profile });
@@ -100,8 +84,7 @@ export function SettingsPage({
     }
   };
 
-  const handleSaveSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveSearch = async (braveApiKey?: string) => {
     if (!search) return;
     const queries = queriesText
       .split(/\r?\n/)
@@ -115,9 +98,8 @@ export function SettingsPage({
       await bridgeCall("save_search", {
         search: { ...search, queries },
         sources,
-        braveApiKey: braveKey.trim() || undefined,
+        braveApiKey,
       });
-      setBraveKey("");
       onNotify("搜索与高校监测列表设置已保存", "success");
       await loadConfigData();
     } catch (err) {
@@ -125,7 +107,7 @@ export function SettingsPage({
     }
   };
 
-  const handleSaveExecution = async (e: React.FormEvent) => {
+  const handleSaveExecution = async (e: FormEvent) => {
     e.preventDefault();
     if (!execution || !quality) return;
     try {
@@ -141,14 +123,13 @@ export function SettingsPage({
     }
   };
 
-  const handleSaveDesktopPaths = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveDesktopPaths = async (paths: {
+    engineDir: string;
+    configPath: string | null;
+    dataDir: string | null;
+  }) => {
     try {
-      const next = await setEnginePaths({
-        engineDir,
-        configPath: configPathOverride || null,
-        dataDir: dataDirOverride || null,
-      });
+      const next = await setEnginePaths(paths);
       onContextChanged(next);
       onNotify("桌面端引擎连接路径已更新", "success");
       await loadConfigData();
@@ -160,69 +141,50 @@ export function SettingsPage({
   return (
     <div>
       <div className="toolbar">
-        <div
-          className="tablist"
-          role="tablist"
-          aria-label="系统设置分区"
-          style={{ marginBlockEnd: 0 }}
-        >
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "profile"}
-            onClick={() => setSubTab("profile")}
-          >
-            <User size={14} />
-            参赛资料与队员
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "search"}
-            onClick={() => setSubTab("search")}
-          >
-            <Search size={14} />
-            搜索源与监测页
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "execution"}
-            onClick={() => setSubTab("execution")}
-          >
-            <Sliders size={14} />
-            长任务与冲奖质量
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "desktop"}
-            onClick={() => setSubTab("desktop")}
-          >
-            <Wrench size={14} />
-            外观与引擎隔离配置
-          </button>
-        </div>
+        <TabBar
+          ariaLabel="系统设置分区"
+          value={subTab}
+          onChange={setSubTab}
+          items={[
+            {
+              id: "profile",
+              label: "参赛资料",
+              icon: <User size={14} strokeWidth={1.5} />,
+            },
+            {
+              id: "search",
+              label: "搜索源",
+              icon: <Search size={14} strokeWidth={1.5} />,
+            },
+            {
+              id: "execution",
+              label: "预算与质量",
+              icon: <Sliders size={14} strokeWidth={1.5} />,
+            },
+            {
+              id: "desktop",
+              label: "外观与隔离",
+              icon: <Wrench size={14} strokeWidth={1.5} />,
+            },
+          ]}
+        />
 
         <button
           type="button"
-          className="btn btn-ghost btn-sm"
+          className="icon-btn"
           onClick={loadConfigData}
           disabled={loading}
+          aria-label="重新读取配置"
+          title="重新读取配置"
         >
-          <RefreshCw size={14} />
-          重新读取配置
+          <RefreshCw size={14} strokeWidth={1.5} />
         </button>
       </div>
 
       {subTab === "profile" && (
         <ProfileSection
           profile={profile}
-          setProfile={setProfile}
+          onChange={setProfile}
           onSave={handleSaveProfile}
         />
       )}
@@ -230,14 +192,12 @@ export function SettingsPage({
       {subTab === "search" && search && (
         <SearchSection
           search={search}
-          setSearch={setSearch}
           hasBraveKey={Boolean(cfg?.hasBraveKey)}
-          braveKey={braveKey}
-          setBraveKey={setBraveKey}
           queriesText={queriesText}
-          setQueriesText={setQueriesText}
           sourcesText={sourcesText}
-          setSourcesText={setSourcesText}
+          onChangeSearch={setSearch}
+          onChangeQueriesText={setQueriesText}
+          onChangeSourcesText={setSourcesText}
           onSave={handleSaveSearch}
         />
       )}
@@ -245,11 +205,11 @@ export function SettingsPage({
       {subTab === "execution" && execution && quality && (
         <ExecutionSection
           execution={execution}
-          setExecution={setExecution}
           maxCalls={maxCalls}
-          setMaxCalls={setMaxCalls}
           quality={quality}
-          setQuality={setQuality}
+          onChangeExecution={setExecution}
+          onChangeMaxCalls={setMaxCalls}
+          onChangeQuality={setQuality}
           onSave={handleSaveExecution}
         />
       )}
@@ -260,12 +220,6 @@ export function SettingsPage({
           themePreference={themePreference}
           systemDark={systemDark}
           onThemeChange={onThemeChange}
-          engineDir={engineDir}
-          setEngineDir={setEngineDir}
-          configPathOverride={configPathOverride}
-          setConfigPathOverride={setConfigPathOverride}
-          dataDirOverride={dataDirOverride}
-          setDataDirOverride={setDataDirOverride}
           onSavePaths={handleSaveDesktopPaths}
         />
       )}

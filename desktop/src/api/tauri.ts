@@ -1,10 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import {
+  DEMO_CONTEXT,
+  demoBridgeResponse,
+  isDemoMode,
+} from "../data/demoFixture";
 import type { ActiveRun, AppContext, FilePreview } from "../types";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function isAppReady(): boolean {
+  return isTauriRuntime() || isDemoMode();
 }
 
 function assertTauri() {
@@ -16,6 +25,7 @@ function assertTauri() {
 }
 
 export async function getAppContext(): Promise<AppContext> {
+  if (!isTauriRuntime() && isDemoMode()) return DEMO_CONTEXT;
   assertTauri();
   return invoke<AppContext>("get_app_context");
 }
@@ -25,6 +35,14 @@ export async function setEnginePaths(params: {
   configPath?: string | null;
   dataDir?: string | null;
 }): Promise<AppContext> {
+  if (!isTauriRuntime() && isDemoMode()) {
+    return {
+      ...DEMO_CONTEXT,
+      engineDir: params.engineDir,
+      configPath: params.configPath || null,
+      dataDir: params.dataDir || null,
+    };
+  }
   assertTauri();
   return invoke<AppContext>("set_engine_paths", {
     engineDir: params.engineDir,
@@ -37,6 +55,9 @@ export async function bridgeCall<T = unknown>(
   action: string,
   payload?: Record<string, unknown>,
 ): Promise<T> {
+  if (!isTauriRuntime() && isDemoMode()) {
+    return demoBridgeResponse(action, payload) as T;
+  }
   assertTauri();
   return invoke<T>("bridge_call", {
     action,

@@ -1,10 +1,12 @@
+import type { FormEvent } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
+import { EmptyState } from "../../components/ui";
 import type { TeamMember, UserProfile } from "../../types";
 
 interface ProfileSectionProps {
   profile: UserProfile;
-  setProfile: (next: UserProfile) => void;
-  onSave: (e: React.FormEvent) => Promise<void>;
+  onChange: (next: UserProfile) => void;
+  onSave: (e: FormEvent) => void;
 }
 
 const PROFILE_FIELDS = [
@@ -30,23 +32,26 @@ const PROFILE_FIELDS = [
 
 export function ProfileSection({
   profile,
-  setProfile,
+  onChange,
   onSave,
 }: ProfileSectionProps) {
   const members: TeamMember[] = profile.members || [];
+
   const updateMember = (idx: number, patch: Partial<TeamMember>) => {
     const next = [...members];
     next[idx] = { ...next[idx], ...patch };
-    setProfile({ ...profile, members: next });
+    onChange({ ...profile, members: next });
   };
+
   const addMember = () => {
-    setProfile({
+    onChange({
       ...profile,
       members: [...members, { name: "", studentId: "", major: "", phone: "" }],
     });
   };
+
   const removeMember = (idx: number) => {
-    setProfile({
+    onChange({
       ...profile,
       members: members.filter((_, i) => i !== idx),
     });
@@ -77,9 +82,7 @@ export function ProfileSection({
               className="input"
               value={profile[key] || ""}
               placeholder={placeholder}
-              onChange={(e) =>
-                setProfile({ ...profile, [key]: e.target.value })
-              }
+              onChange={(e) => onChange({ ...profile, [key]: e.target.value })}
             />
           </div>
         ))}
@@ -99,9 +102,9 @@ export function ProfileSection({
         </div>
 
         {members.length === 0 ? (
-          <div className="empty-state" style={{ padding: 18 }}>
+          <EmptyState style={{ padding: 18 }}>
             暂无其他队员；如参加团队赛可点击上方「添加队员」。
-          </div>
+          </EmptyState>
         ) : (
           <div className="list-stack">
             {members.map((m, idx) => (

@@ -1,0 +1,246 @@
+/* ==========================================================================
+   LUMINOUS APPLE LIQUID GLASS ATMOSPHERIC BACKDROP
+   Gives real SVG refraction & chromatic edge dispersion light to bend!
+   ========================================================================== */
+.lg-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background:
+    radial-gradient(65% 60% at 12% 10%, light-dark(rgb(96 165 250 / 0.34), rgb(37 99 235 / 0.34)) 0%, transparent 64%),
+    radial-gradient(52% 55% at 86% 14%, light-dark(rgb(167 139 250 / 0.28), rgb(124 58 237 / 0.28)) 0%, transparent 62%),
+    radial-gradient(58% 54% at 72% 88%, light-dark(rgb(56 189 248 / 0.28), rgb(14 165 233 / 0.24)) 0%, transparent 64%),
+    radial-gradient(46% 48% at 18% 86%, light-dark(rgb(52 211 153 / 0.22), rgb(16 185 129 / 0.2)) 0%, transparent 62%),
+    linear-gradient(145deg, light-dark(#edf2fb, #060a14) 0%, light-dark(#e5edf9, #0a1020) 50%, light-dark(#eef4fa, #070c18) 100%);
+}
+
+.lg-orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(56px);
+  opacity: 0.65;
+  will-change: transform;
+}
+
+.lg-orb-a {
+  width: 460px;
+  height: 460px;
+  top: -120px;
+  left: 16%;
+  background: radial-gradient(circle, light-dark(rgb(59 130 246 / 0.38), rgb(59 130 246 / 0.42)), transparent 68%);
+  animation: lg-float-a 24s ease-in-out infinite alternate;
+}
+
+.lg-orb-b {
+  width: 420px;
+  height: 420px;
+  top: 22%;
+  right: -90px;
+  background: radial-gradient(circle, light-dark(rgb(139 92 246 / 0.32), rgb(139 92 246 / 0.38)), transparent 68%);
+  animation: lg-float-b 28s ease-in-out infinite alternate;
+}
+
+.lg-orb-c {
+  width: 500px;
+  height: 360px;
+  bottom: -110px;
+  left: 34%;
+  background: radial-gradient(circle, light-dark(rgb(20 184 166 / 0.26), rgb(14 165 233 / 0.34)), transparent 70%);
+  animation: lg-float-c 26s ease-in-out infinite alternate;
+}
+
+@keyframes lg-float-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(44px, 28px, 0) scale(1.06); }
+}
+
+@keyframes lg-float-b {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-36px, 34px, 0) scale(1.08); }
+}
+
+@keyframes lg-float-c {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(28px, -24px, 0) scale(1.05); }
+}
+
+/* ==========================================================================
+   rdev/liquid-glass-react COMPATIBILITY UTILITIES (Scoped to .lg-host)
+   The library uses a few Tailwind utility classes internally; scoping them here
+   ensures its SVG filter, overlay rims, and pointer pass-through work 100%.
+   ========================================================================== */
+.lg-host {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.lg-host.is-interactive {
+  cursor: pointer;
+}
+
+.lg-host.is-interactive:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.lg-host .lg-sizer {
+  visibility: hidden;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.lg-host .relative {
+  position: relative;
+}
+
+.lg-host .pointer-events-none {
+  pointer-events: none;
+}
+
+.lg-host .cursor-pointer {
+  cursor: pointer;
+}
+
+.lg-host .bg-black {
+  background-color: #000000;
+}
+
+.lg-host .opacity-0 {
+  opacity: 0;
+}
+
+.lg-host .opacity-20 {
+  opacity: 0.14;
+}
+
+.lg-host .opacity-100 {
+  opacity: 0.32;
+}
+
+.lg-host .mix-blend-overlay {
+  mix-blend-mode: overlay;
+}
+
+.lg-host .transition-all {
+  transition-property: all;
+}
+
+.lg-host .duration-150 {
+  transition-duration: 150ms;
+}
+
+.lg-host .ease-in-out {
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Override LiquidGlass's internal 20px white default so our content stays razor-sharp
+   in BOTH luminous frosted-quartz Light Mode and sapphire aurora Dark Mode */
+.lg-host .glass {
+  width: var(--lg-w, auto);
+  height: var(--lg-h, auto);
+  justify-content: center;
+  background: var(--lg-pill-bg);
+  box-shadow:
+    0 8px 22px -8px var(--lg-pill-drop),
+    0 1px 2px rgb(15 23 42 / 0.06),
+    inset 0 1px 0 0 var(--lg-pill-glint),
+    inset 0 0 0 1px var(--lg-pill-ring) !important;
+  transition: background 150ms ease, box-shadow 150ms ease;
+}
+
+/* Give backdrop-filter + SVG feDisplacementMap a 14px bleed margin inside .glass's
+   overflow:hidden clip so optical edge refraction samples real surrounding pixels
+   instead of out-of-bounds transparent black void. */
+.lg-host .glass__warp {
+  inset: -14px !important;
+}
+
+.lg-host.is-interactive:hover .glass {
+  background: var(--lg-pill-bg-hover);
+  box-shadow:
+    0 10px 26px -8px var(--lg-pill-drop),
+    0 2px 4px rgb(15 23 42 / 0.08),
+    inset 0 1px 0 0 var(--lg-pill-glint),
+    inset 0 0 0 1px var(--line2) !important;
+}
+
+.lg-host.lg-variant-accent .glass {
+  background: linear-gradient(180deg, var(--lg-accent-top), var(--lg-accent-bot));
+  box-shadow:
+    0 10px 26px -8px var(--lg-accent-glow),
+    inset 0 1px 0 0 rgb(255 255 255 / 0.44),
+    inset 0 0 0 1px rgb(255 255 255 / 0.24) !important;
+}
+
+.lg-host.lg-variant-accent.is-interactive:hover .glass {
+  filter: brightness(1.06);
+  box-shadow:
+    0 12px 28px -6px var(--lg-accent-glow),
+    inset 0 1px 0 0 rgb(255 255 255 / 0.56),
+    inset 0 0 0 1px rgb(255 255 255 / 0.34) !important;
+}
+
+.lg-host.lg-variant-subtle .glass {
+  background: var(--lg-pill-bg);
+}
+
+.lg-inner-content {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink);
+  text-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.lg-host.lg-variant-accent .lg-inner-content {
+  color: #ffffff;
+  font-weight: 550;
+  text-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+}
+
+/* ==========================================================================
+   SCROLLBARS (>= 3:1 contrast + legacy WebKit fallback)
+   ========================================================================== */
+.scroller {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+  .scroller::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .scroller::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  letter-spacing: 0;
+}
+

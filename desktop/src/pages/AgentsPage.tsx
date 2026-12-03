@@ -1,26 +1,60 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Activity,
   Bot,
   Cpu,
   FileCode2,
   KeyRound,
-  Play,
+  Loader2,
   RefreshCw,
+  Terminal,
 } from "lucide-react";
 import { bridgeCall } from "../api/tauri";
+import { LiquidGlassSurface } from "../components/LiquidGlassSurface";
+import { AlertBanner, EmptyState, TabBar } from "../components/ui";
 import type {
   AgentRow,
   AgentSetting,
   AgentsOverviewData,
   ProviderItem,
 } from "../types";
-import { AgentModals } from "./agents/AgentModals";
-import { AgentsTabs, type AgentsSubTab } from "./agents/AgentsTabs";
+import { AgentRolesTable } from "./agents/AgentRolesTable";
+import { ApiKeyModal, type KeyModalTarget } from "./agents/ApiKeyModal";
+import { EditAgentModal } from "./agents/EditAgentModal";
+import { PromptsEditor } from "./agents/PromptsEditor";
+import { ProviderModal } from "./agents/ProviderModal";
+import { ProvidersGrid } from "./agents/ProvidersGrid";
+import { RuntimesGrid } from "./agents/RuntimesGrid";
+import { useModelProbing } from "./agents/useModelProbing";
 
 interface AgentsPageProps {
   onLaunchCli: (label: string, args: string[]) => Promise<unknown>;
   onNotify: (msg: string, tone?: "info" | "success" | "error") => void;
   refreshSignal: number;
+}
+
+type SubTab = "agents" | "providers" | "runtimes" | "prompts";
+
+function deriveProviderKeyEnv(providerId: string): string {
+  const norm = providerId
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const safe = norm && /^[A-Z]/.test(norm) ? norm : `P_${norm || "CUSTOM"}`;
+  return `${safe}_API_KEY`;
+}
+
+function buildSavableProviders(list: ProviderItem[]) {
+  return list.map(({ builtin: _b, keyConfigured: _k, ...rest }) => ({
+    ...rest,
+    ...(rest.baseURL?.trim()
+      ? { baseURL: rest.baseURL.trim() }
+      : { baseURL: undefined }),
+    ...(rest.apiKeyEnv?.trim()
+      ? { apiKeyEnv: rest.apiKeyEnv.trim() }
+      : { apiKeyEnv: undefined }),
+  }));
 }
 
 export function AgentsPage({
@@ -30,29 +64,21 @@ export function AgentsPage({
 }: AgentsPageProps) {
   const [data, setData] = useState<AgentsOverviewData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [subTab, setSubTab] = useState<AgentsSubTab>("agents");
+  const [subTab, setSubTab] = useState<SubTab>("agents");
+  const toolbarActionsRef = useRef<HTMLDivElement | null>(null);
 
   const [editingAgent, setEditingAgent] = useState<AgentRow | null>(null);
-  const [agentForm, setAgentForm] = useState<AgentSetting>({});
-
   const [providerModalOpen, setProviderModalOpen] = useState(false);
-  const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
-  const [providerForm, setProviderForm] = useState<ProviderItem>({
-    id: "",
-    label: "",
-    protocol: "openai",
-    baseURL: "",
-    apiKeyEnv: "",
-  });
-
-  const [keyModalEnv, setKeyModalEnv] = useState<{
-    envName: string;
-    label: string;
-  } | null>(null);
-  const [keyInput, setKeyInput] = useState("");
-
+  const [editingProvider, setEditingProvider] = useState<ProviderItem | null>(
+    null,
+  );
+  const [keyModalTarget, setKeyModalTarget] = useState<KeyModalTarget | null>(
+    null,
+  );
   const [selectedPromptAgent, setSelectedPromptAgent] = useState("writer");
   const [promptDraft, setPromptDraft] = useState("");
+
+  const probing = useModelProbing(onNotify);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -62,9 +88,7 @@ export function AgentsPage({
       const currentPrompt = res.prompts.find(
         (p) => p.agent === selectedPromptAgent,
       );
-      if (currentPrompt) {
-        setPromptDraft(currentPrompt.prompt);
-      }
+      if (currentPrompt) setPromptDraft(currentPrompt.prompt);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -76,40 +100,14 @@ export function AgentsPage({
     loadOverview();
   }, [loadOverview, refreshSignal]);
 
-  const buildSavableProviders = (list: ProviderItem[]) =>
-    list.map(({ builtin: _b, keyConfigured: _k, ...rest }) => ({
-      ...rest,
-      ...(rest.baseURL?.trim()
-        ? { baseURL: rest.baseURL.trim() }
-        : { baseURL: undefined }),
-      ...(rest.apiKeyEnv?.trim()
-        ? { apiKeyEnv: rest.apiKeyEnv.trim() }
-        : { apiKeyEnv: undefined }),
-    }));
-
-  const openEditAgent = (row: AgentRow) => {
-    const explicit = data?.explicitAgents?.[row.agent] || {};
-    setEditingAgent(row);
-    setAgentForm({
-      provider: explicit.provider ?? row.provider ?? "",
-      model: explicit.model ?? row.model ?? "",
-      runtime: (explicit.runtime ?? row.runtime ?? undefined) as
-        | "claude-code"
-        | "codex"
-        | "opencode"
-        | undefined,
-      enabled: explicit.enabled ?? row.enabled ?? true,
-      maxTurns: explicit.maxTurns ?? row.maxTurns,
-      maxBudgetUsd: explicit.maxBudgetUsd ?? row.maxBudgetUsd,
-      timeoutSeconds: explicit.timeoutSeconds ?? row.timeoutSeconds,
-    });
-  };
-
-  const handleSaveAgent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!data || !editingAgent) return;
+  const handleSaveAgent = async (
+    agentName: string,
+    label: string,
+    agentForm: AgentSetting,
+  ) => {
+    if (!data) return;
     const nextAgents = { ...data.explicitAgents };
-    nextAgents[editingAgent.agent] = {
+    nextAgents[agentName] = {
       ...(agentForm.provider ? { provider: agentForm.provider } : {}),
       ...(agentForm.model?.trim() ? { model: agentForm.model.trim() } : {}),
       ...(agentForm.runtime ? { runtime: agentForm.runtime } : {}),
@@ -128,7 +126,7 @@ export function AgentsPage({
         agents: nextAgents,
       });
       setEditingAgent(null);
-      onNotify(`已保存 ${editingAgent.label} 配置`, "success");
+      onNotify(`已保存 ${label} 配置`, "success");
       await loadOverview();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
@@ -151,47 +149,34 @@ export function AgentsPage({
     }
   };
 
-  const openAddProvider = () => {
-    setEditingProviderId(null);
-    setProviderForm({
-      id: "",
-      label: "",
-      protocol: "openai",
-      baseURL: "",
-      apiKeyEnv: "",
-    });
-    setProviderModalOpen(true);
-  };
-
-  const openEditProvider = (p: ProviderItem) => {
-    setEditingProviderId(p.id);
-    setProviderForm({
-      id: p.id,
-      label: p.label,
-      protocol: p.protocol,
-      baseURL: p.baseURL || "",
-      apiKeyEnv: p.apiKeyEnv || "",
-      builtin: p.builtin,
-    });
-    setProviderModalOpen(true);
-  };
-
-  const handleSaveProvider = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSaveProvider = async ({
+    editingProviderId,
+    form,
+    noKey,
+    apiKeyDraft,
+  }: {
+    editingProviderId: string | null;
+    form: ProviderItem;
+    noKey: boolean;
+    apiKeyDraft: string;
+  }) => {
     if (!data) return;
-    const cleanId = providerForm.id.trim().toLowerCase();
+    const cleanId = form.id.trim().toLowerCase();
     const list = [...data.providers];
     const idx = list.findIndex((x) => x.id === (editingProviderId || cleanId));
+    const existing = idx >= 0 ? list[idx] : undefined;
+    const managedKeyEnv = noKey
+      ? undefined
+      : existing?.apiKeyEnv ||
+        form.apiKeyEnv?.trim() ||
+        deriveProviderKeyEnv(cleanId);
+
     const entry: ProviderItem = {
       id: cleanId,
-      label: providerForm.label.trim(),
-      protocol: providerForm.protocol,
-      ...(providerForm.baseURL?.trim()
-        ? { baseURL: providerForm.baseURL.trim() }
-        : {}),
-      ...(providerForm.apiKeyEnv?.trim()
-        ? { apiKeyEnv: providerForm.apiKeyEnv.trim() }
-        : {}),
+      label: form.label.trim(),
+      protocol: form.protocol,
+      ...(form.baseURL?.trim() ? { baseURL: form.baseURL.trim() } : {}),
+      ...(managedKeyEnv ? { apiKeyEnv: managedKeyEnv } : {}),
     };
     if (idx >= 0) list[idx] = entry;
     else list.push(entry);
@@ -201,8 +186,19 @@ export function AgentsPage({
         providers: buildSavableProviders(list),
         agents: data.explicitAgents,
       });
+      if (!noKey && managedKeyEnv && apiKeyDraft.trim()) {
+        await bridgeCall("save_env_key", {
+          name: managedKeyEnv,
+          value: apiKeyDraft.trim(),
+        });
+      }
       setProviderModalOpen(false);
-      onNotify(`供应商「${entry.label}」已保存`, "success");
+      onNotify(
+        apiKeyDraft.trim() && !noKey
+          ? `供应商「${entry.label}」及 API 密钥已保存`
+          : `供应商「${entry.label}」已保存`,
+        "success",
+      );
       await loadOverview();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
@@ -212,10 +208,11 @@ export function AgentsPage({
   const handleDeleteProvider = async (p: ProviderItem) => {
     if (!data || p.builtin) return;
     if (!window.confirm(`确认删除自定义供应商「${p.label}」？`)) return;
-    const list = data.providers.filter((x) => x.id !== p.id);
     try {
       await bridgeCall("save_models", {
-        providers: buildSavableProviders(list),
+        providers: buildSavableProviders(
+          data.providers.filter((x) => x.id !== p.id),
+        ),
         agents: data.explicitAgents,
       });
       onNotify(`已删除供应商 ${p.label}`, "success");
@@ -225,27 +222,15 @@ export function AgentsPage({
     }
   };
 
-  const handleSaveKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!keyModalEnv || !keyInput.trim()) return;
+  const handleSaveKey = async (target: KeyModalTarget, value: string) => {
     try {
-      await bridgeCall("save_env_key", {
-        name: keyModalEnv.envName,
-        value: keyInput.trim(),
-      });
-      setKeyModalEnv(null);
-      setKeyInput("");
-      onNotify(`密钥已安全保存到 .env (${keyModalEnv.envName})`, "success");
+      await bridgeCall("save_env_key", { name: target.envName, value });
+      setKeyModalTarget(null);
+      onNotify(`「${target.label}」API 密钥已安全保存到本机 .env`, "success");
       await loadOverview();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
     }
-  };
-
-  const handleSelectPromptAgent = (agent: string) => {
-    setSelectedPromptAgent(agent);
-    const info = data?.prompts.find((p) => p.agent === agent);
-    if (info) setPromptDraft(info.prompt);
   };
 
   const handleSavePrompt = async (reset = false) => {
@@ -264,128 +249,175 @@ export function AgentsPage({
   return (
     <div>
       <div className="toolbar">
-        <div
-          className="tablist"
-          role="tablist"
-          aria-label="Agent 配置分区"
-          style={{ marginBlockEnd: 0 }}
-        >
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "agents"}
-            onClick={() => setSubTab("agents")}
-          >
-            <Bot size={14} />
-            八大 Agent 角色
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "providers"}
-            onClick={() => setSubTab("providers")}
-          >
-            <KeyRound size={14} />
-            供应商与密钥 ({data?.providers.length ?? 0})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "runtimes"}
-            onClick={() => setSubTab("runtimes")}
-          >
-            <Cpu size={14} />
-            可选运行时 (SDK)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            className="tab-btn"
-            aria-selected={subTab === "prompts"}
-            onClick={() => setSubTab("prompts")}
-          >
-            <FileCode2 size={14} />
-            系统提示词
-          </button>
-        </div>
+        <TabBar<SubTab>
+          ariaLabel="Agent 配置分区"
+          value={subTab}
+          onChange={setSubTab}
+          items={[
+            {
+              id: "agents",
+              label: "八大角色",
+              icon: <Bot size={14} strokeWidth={1.5} />,
+            },
+            {
+              id: "providers",
+              label: "供应商与密钥",
+              icon: <KeyRound size={14} strokeWidth={1.5} />,
+              count: data?.providers.length ?? 0,
+            },
+            {
+              id: "runtimes",
+              label: "运行时",
+              icon: <Cpu size={14} strokeWidth={1.5} />,
+            },
+            {
+              id: "prompts",
+              label: "系统提示词",
+              icon: <FileCode2 size={14} strokeWidth={1.5} />,
+            },
+          ]}
+        />
 
-        <div className="btn-group">
+        <div ref={toolbarActionsRef} className="btn-group">
+          <LiquidGlassSurface
+            padding="6px 14px"
+            cornerRadius={999}
+            elasticity={0.18}
+            mouseContainer={toolbarActionsRef}
+            onClick={() => probing.testAllAgentsInline(data)}
+            title="实时探测所有已启用角色的模型连通性与响应耗时"
+          >
+            {probing.testingAllRows ? (
+              <Loader2 size={14} strokeWidth={1.6} className="is-spinning" />
+            ) : (
+              <Activity size={14} strokeWidth={1.6} />
+            )}
+            <span>{probing.testingAllRows ? "测试中…" : "测试全部模型"}</span>
+          </LiquidGlassSurface>
           <button
             type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => onLaunchCli("测试全部 Agent 配置", ["agents-test"])}
+            className="icon-btn"
+            onClick={() =>
+              onLaunchCli("CLI 全面测试 Agent 与运行时", ["agents-test"])
+            }
+            aria-label="在终端执行完整 CLI 实测"
+            title="在终端执行完整 CLI 实测（含外部运行时）"
           >
-            <Play size={14} />
-            实测全部 Agent
+            <Terminal size={14} strokeWidth={1.5} />
           </button>
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
+            className="icon-btn"
             onClick={loadOverview}
             disabled={loading}
+            aria-label="刷新"
+            title="刷新"
           >
-            <RefreshCw size={14} />
-            刷新
+            <RefreshCw size={14} strokeWidth={1.5} />
           </button>
         </div>
       </div>
 
       {data && data.problems.length > 0 && (
-        <div className="alert alert-danger">
-          <strong>配置冲突：</strong> {data.problems.join("；")}
-        </div>
+        <AlertBanner tone="danger" title="配置冲突：">
+          {data.problems.join("；")}
+        </AlertBanner>
       )}
       {data && data.warnings.length > 0 && (
-        <div className="alert alert-warn">
-          <strong>模型搭配提醒：</strong> {data.warnings.join("；")}
-        </div>
+        <AlertBanner tone="warn" title="模型搭配提醒：">
+          {data.warnings.join("；")}
+        </AlertBanner>
       )}
 
       {!data ? (
-        <div className="empty-state">正在读取 Agent 与模型配置…</div>
-      ) : (
-        <AgentsTabs
-          subTab={subTab}
-          data={data}
-          selectedPromptAgent={selectedPromptAgent}
-          promptDraft={promptDraft}
-          onPromptDraftChange={setPromptDraft}
-          onSelectPromptAgent={handleSelectPromptAgent}
-          onSavePrompt={handleSavePrompt}
-          onOpenEditAgent={openEditAgent}
+        <EmptyState>正在读取 Agent 与模型配置…</EmptyState>
+      ) : subTab === "agents" ? (
+        <AgentRolesTable
+          agents={data.agents}
+          explicitAgents={data.explicitAgents}
+          rowTesting={probing.rowTesting}
+          rowProbeResults={probing.rowProbeResults}
+          onEditAgent={setEditingAgent}
+          onTestAgent={probing.testSingleAgentRow}
           onResetAgent={handleResetAgent}
-          onOpenAddProvider={openAddProvider}
-          onOpenEditProvider={openEditProvider}
-          onDeleteProvider={handleDeleteProvider}
-          onOpenKeyModal={(envName, label) => {
-            setKeyInput("");
-            setKeyModalEnv({ envName, label });
+        />
+      ) : subTab === "providers" ? (
+        <ProvidersGrid
+          providers={data.providers}
+          protocolLabels={data.protocolLabels}
+          modelsByProvider={probing.modelsByProvider}
+          loadingModelsFor={probing.loadingModelsFor}
+          modelFetchErrors={probing.modelFetchErrors}
+          providerCardProbeLoading={probing.providerCardProbeLoading}
+          providerCardProbe={probing.providerCardProbe}
+          onAddProvider={() => {
+            setEditingProvider(null);
+            setProviderModalOpen(true);
           }}
-          onLaunchCli={onLaunchCli}
+          onEditProvider={(p) => {
+            setEditingProvider(p);
+            setProviderModalOpen(true);
+          }}
+          onDeleteProvider={handleDeleteProvider}
+          onOpenKeyModal={(p) =>
+            setKeyModalTarget({
+              providerId: p.id,
+              envName: p.apiKeyEnv!,
+              label: p.label,
+              configured: Boolean(p.keyConfigured),
+            })
+          }
+          onFetchModels={probing.fetchModelsForProvider}
+          onProbeModel={probing.probeProviderCardModel}
+        />
+      ) : subTab === "runtimes" ? (
+        <RuntimesGrid runtimes={data.runtimes} onLaunchCli={onLaunchCli} />
+      ) : (
+        <PromptsEditor
+          prompts={data.prompts}
+          selectedAgent={selectedPromptAgent}
+          draft={promptDraft}
+          onSelectAgent={(agent) => {
+            setSelectedPromptAgent(agent);
+            const info = data.prompts.find((p) => p.agent === agent);
+            if (info) setPromptDraft(info.prompt);
+          }}
+          onDraftChange={setPromptDraft}
+          onSave={handleSavePrompt}
         />
       )}
 
-      <AgentModals
+      <EditAgentModal
         data={data}
         editingAgent={editingAgent}
-        agentForm={agentForm}
-        setAgentForm={setAgentForm}
-        onCloseAgent={() => setEditingAgent(null)}
-        onSaveAgent={handleSaveAgent}
-        providerModalOpen={providerModalOpen}
-        editingProviderId={editingProviderId}
-        providerForm={providerForm}
-        setProviderForm={setProviderForm}
-        onCloseProvider={() => setProviderModalOpen(false)}
-        onSaveProvider={handleSaveProvider}
-        keyModalEnv={keyModalEnv}
-        keyInput={keyInput}
-        setKeyInput={setKeyInput}
-        onCloseKey={() => setKeyModalEnv(null)}
-        onSaveKey={handleSaveKey}
+        modelsByProvider={probing.modelsByProvider}
+        loadingModelsFor={probing.loadingModelsFor}
+        modelFetchErrors={probing.modelFetchErrors}
+        onClose={() => setEditingAgent(null)}
+        onFetchModels={probing.fetchModelsForProvider}
+        onSave={handleSaveAgent}
+        onProbeResult={probing.recordAgentProbeResult}
+        onNotify={onNotify}
+      />
+
+      <ProviderModal
+        open={providerModalOpen}
+        editingProvider={editingProvider}
+        cachedModels={
+          editingProvider
+            ? probing.modelsByProvider[editingProvider.id] || null
+            : null
+        }
+        onClose={() => setProviderModalOpen(false)}
+        onSave={handleSaveProvider}
+        onCacheModels={probing.cacheProviderModels}
+        onNotify={onNotify}
+      />
+
+      <ApiKeyModal
+        target={keyModalTarget}
+        onClose={() => setKeyModalTarget(null)}
+        onSave={handleSaveKey}
       />
     </div>
   );

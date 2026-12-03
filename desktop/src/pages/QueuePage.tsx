@@ -1,24 +1,27 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ExternalLink,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
-  Trash2,
 } from "lucide-react";
-import { bridgeCall, openExternalUrl } from "../api/tauri";
-import { StatusBadge } from "../components/StatusBadge";
+import { bridgeCall, pickFiles } from "../api/tauri";
+import { LiquidGlassSurface } from "../components/LiquidGlassSurface";
+import { EmptyState, TabBar } from "../components/ui";
 import type {
   CompetitionDetailData,
   QueueEntry,
   QueueStats,
 } from "../types";
-import { CompetitionDetailModal } from "./queue/CompetitionDetailModal";
+import {
+  CompetitionDetailModal,
+  type DetailTab,
+} from "./queue/CompetitionDetailModal";
 import { ImportModal } from "./queue/ImportModal";
 import { ProduceModal } from "./queue/ProduceModal";
+import { QueueTable } from "./queue/QueueTable";
 
 interface QueuePageProps {
   onLaunchCli: (label: string, args: string[]) => Promise<unknown>;
@@ -40,11 +43,13 @@ export function QueuePage({
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<PipelineTab>("review");
   const [searchText, setSearchText] = useState("");
+  const toolbarActionsRef = useRef<HTMLDivElement | null>(null);
 
   const [importOpen, setImportOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<CompetitionDetailData | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [produceOpen, setProduceOpen] = useState(false);
 
   const loadQueue = useCallback(async () => {
@@ -86,6 +91,7 @@ export function QueuePage({
 
   const openDetail = (id: string) => {
     setSelectedId(id);
+    setDetailTab("overview");
     loadDetail(id);
   };
 
@@ -115,14 +121,17 @@ export function QueuePage({
             item.reviewStatus === "unreviewed" ||
             item.reviewStatus === "needs_review"
           )
-        )
+        ) {
           return false;
+        }
       } else if (tab === "active") {
-        if (!(item.state === "queued" || item.state === "processing"))
+        if (!(item.state === "queued" || item.state === "processing")) {
           return false;
+        }
       } else if (tab === "done") {
-        if (!["completed", "failed", "paused", "stopped"].includes(item.state))
+        if (!["completed", "failed", "paused", "stopped"].includes(item.state)) {
           return false;
+        }
       }
       if (!q) return true;
       return (
@@ -133,8 +142,64 @@ export function QueuePage({
     });
   }, [items, tab, searchText]);
 
+  const handleSaveDecision = async (
+    decision: "valid" | "needs_review" | "invalid",
+    reason: string,
+  ) => {
+    if (!selectedId) return;
+    try {
+      await bridgeCall("queue_decision", { id: selectedId, decision, reason });
+      onNotify("人工审核结论已保存", "success");
+      await Promise.all([loadQueue(), loadDetail(selectedId)]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleSaveEdit = async (title: string, url: string) => {
+    if (!selectedId) return;
+    try {
+      await bridgeCall("queue_edit", { id: selectedId, title, url });
+      onNotify("已更新赛事名称与网址（审核状态已重置为未审核）", "success");
+      await Promise.all([loadQueue(), loadDetail(selectedId)]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleImportMaterials = async () => {
+    if (!selectedId) return;
+    try {
+      const files = await pickFiles({
+        multiple: true,
+        title: "选择补充资料文件（txt / md / docx / pdf）",
+        filters: [
+          { name: "支持文档", extensions: ["txt", "md", "docx", "pdf"] },
+        ],
+      });
+      if (!files.length) return;
+      const res = await bridgeCall<{
+        imported: Array<{ name: string; chars: number }>;
+      }>("import_materials", {
+        competitionId: selectedId,
+        files,
+      });
+      onNotify(
+        `已导入 ${res.imported.length} 份用户资料（共 ${res.imported.reduce((a, b) => a + b.chars, 0)} 字）`,
+        "success",
+      );
+      await loadDetail(selectedId);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
   const handleRemoveFromQueue = async (id: string, title: string) => {
-    if (!window.confirm(`确认从队列移除「${title}」？赛事档案与历史作品会保留。`)) {
+    if (
+      !window.confirm(
+        `确认从队列移除「${title}」？赛事档案与历史作品会保留。`,
+      )
+    ) {
       return;
     }
     try {
@@ -157,225 +222,119 @@ export function QueuePage({
     }
   };
 
+  const handleReEnqueue = async (id: string, redo: boolean) => {
+    try {
+      await bridgeCall("queue_enqueue", { id, redo });
+      onNotify(redo ? "已重新加入队列（重做模式）" : "已加入队列", "success");
+      await Promise.all([
+        loadQueue(),
+        selectedId ? loadDetail(selectedId) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
   return (
     <div>
       <div className="toolbar">
-        <div className="search-box">
-          <Search size={15} />
-          <input
-            className="input"
-            placeholder="筛选赛事名称、网址或审核理由…"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-          />
-        </div>
+        <TabBar
+          ariaLabel="赛事三段流水线筛选"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { id: "review", label: "待审核", count: counts.review },
+            { id: "active", label: "处理队列", count: counts.active },
+            { id: "done", label: "已结束", count: counts.done },
+            { id: "all", label: "全部", count: counts.all },
+          ]}
+        />
 
-        <div className="btn-group">
+        <div ref={toolbarActionsRef} className="btn-group">
+          <div className="search-box" style={{ minWidth: 210, maxWidth: 260 }}>
+            <Search size={14} strokeWidth={1.5} />
+            <input
+              className="input"
+              placeholder="筛选名称或网址…"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+            />
+          </div>
           <button
             type="button"
-            className="btn btn-primary"
-            onClick={() => setImportOpen(true)}
-          >
-            <Plus size={15} />
-            发现 / 导入赛事
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() =>
               onLaunchCli("AI 审核队列", ["queue-review", "--limit", "10"])
             }
           >
-            <ShieldCheck size={15} />
-            AI 批量审核
+            <ShieldCheck size={14} strokeWidth={1.5} />
+            AI 审核
           </button>
           <button
             type="button"
-            className="btn btn-success"
-            onClick={() => onLaunchCli("处理赛事队列", ["work", "--limit", "3"])}
+            className="btn btn-success btn-sm"
+            onClick={() =>
+              onLaunchCli("处理赛事队列", ["work", "--limit", "3"])
+            }
           >
-            <Play size={15} />
-            开始制作队列
+            <Play size={14} strokeWidth={1.5} />
+            制作队列
           </button>
           {(stats?.failed ?? 0) > 0 && (
             <button
               type="button"
-              className="btn btn-secondary"
+              className="btn btn-secondary btn-sm"
               onClick={handleRetryAll}
             >
-              <RotateCcw size={14} />
-              重试失败 ({stats?.failed})
+              <RotateCcw size={13} strokeWidth={1.5} />
+              重试 ({stats?.failed})
             </button>
           )}
+          <LiquidGlassSurface
+            variant="accent"
+            padding="6px 14px"
+            cornerRadius={999}
+            elasticity={0.18}
+            mouseContainer={toolbarActionsRef}
+            onClick={() => setImportOpen(true)}
+          >
+            <Plus size={14} strokeWidth={1.75} />
+            <span>发现 / 导入</span>
+          </LiquidGlassSurface>
           <button
             type="button"
-            className="btn btn-ghost"
+            className="icon-btn"
             onClick={loadQueue}
             disabled={loading}
+            aria-label="刷新队列"
+            title="刷新队列"
           >
-            <RefreshCw size={14} />
-            刷新
+            <RefreshCw size={14} strokeWidth={1.5} />
           </button>
         </div>
       </div>
 
-      <div className="tablist" role="tablist" aria-label="赛事三段流水线筛选">
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={tab === "review"}
-          onClick={() => setTab("review")}
-        >
-          待审核 / 人工确认
-          <span className="tab-count">{counts.review}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={tab === "active"}
-          onClick={() => setTab("active")}
-        >
-          处理队列
-          <span className="tab-count">{counts.active}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={tab === "done"}
-          onClick={() => setTab("done")}
-        >
-          已结束 / 中断
-          <span className="tab-count">{counts.done}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={tab === "all"}
-          onClick={() => setTab("all")}
-        >
-          全部队列
-          <span className="tab-count">{counts.all}</span>
-        </button>
-      </div>
-
       {filtered.length === 0 ? (
-        <div className="empty-state">
+        <EmptyState>
           {loading
             ? "正在加载赛事队列…"
             : "当前分组下没有匹配的赛事记录。点击「发现 / 导入赛事」搜索全网公告或导入官网链接。"}
-        </div>
+        </EmptyState>
       ) : (
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>赛事名称与公告地址</th>
-                <th>队列状态</th>
-                <th>资格审核</th>
-                <th>截止信息 / 理由</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((item) => (
-                <tr key={item.competitionId}>
-                  <td style={{ maxWidth: 380 }}>
-                    <div className="cell-title">{item.title}</div>
-                    <div className="cell-sub">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        style={{ padding: "1px 4px", marginInlineStart: -4 }}
-                        onClick={() =>
-                          openExternalUrl(item.url).catch((e) =>
-                            onNotify(
-                              e instanceof Error ? e.message : String(e),
-                              "error",
-                            ),
-                          )
-                        }
-                      >
-                        <ExternalLink size={11} />
-                        {item.url.length > 62
-                          ? `${item.url.slice(0, 62)}…`
-                          : item.url}
-                      </button>
-                    </div>
-                  </td>
-                  <td>
-                    <StatusBadge value={item.state} />
-                    {item.jobId && (
-                      <div style={{ marginBlockStart: 5 }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-xs"
-                          onClick={() => onOpenJob(item.jobId!)}
-                        >
-                          查看任务 →
-                        </button>
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <StatusBadge value={item.reviewStatus} />
-                    {item.reviewedBy && (
-                      <div className="cell-sub">审核方：{item.reviewedBy}</div>
-                    )}
-                  </td>
-                  <td style={{ maxWidth: 280 }}>
-                    {item.reviewDeadline && (
-                      <div className="cell-title" style={{ fontSize: 12 }}>
-                        截止：{item.reviewDeadline}
-                      </div>
-                    )}
-                    <div className="cell-sub">
-                      {item.reviewReason || item.error || "—"}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="btn-group">
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-xs"
-                        onClick={() => openDetail(item.competitionId)}
-                      >
-                        详情与审核
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        title="用 AI 审核该场赛事"
-                        onClick={() =>
-                          onLaunchCli(`审核：${item.title.slice(0, 18)}`, [
-                            "queue-review",
-                            item.competitionId,
-                            "--force",
-                          ])
-                        }
-                      >
-                        <ShieldCheck size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        title="从队列移除"
-                        onClick={() =>
-                          handleRemoveFromQueue(item.competitionId, item.title)
-                        }
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <QueueTable
+          items={filtered}
+          onOpenDetail={openDetail}
+          onOpenJob={onOpenJob}
+          onReviewItem={(item) =>
+            onLaunchCli(`审核：${item.title.slice(0, 18)}`, [
+              "queue-review",
+              item.competitionId,
+              "--force",
+            ])
+          }
+          onRemoveItem={handleRemoveFromQueue}
+          onNotify={onNotify}
+        />
       )}
 
       <ImportModal
@@ -383,21 +342,28 @@ export function QueuePage({
         onClose={() => setImportOpen(false)}
         onLaunchCli={onLaunchCli}
         onNotify={onNotify}
-        onAdded={loadQueue}
+        onQueueChanged={loadQueue}
       />
 
       <CompetitionDetailModal
-        selectedId={selectedId}
+        open={Boolean(selectedId)}
         detail={detail}
-        detailLoading={detailLoading}
+        loading={detailLoading}
+        activeTab={detailTab}
+        onTabChange={setDetailTab}
         onClose={() => setSelectedId(null)}
-        onReload={async (id) => {
-          await Promise.all([loadQueue(), loadDetail(id)]);
-        }}
-        onLaunchCli={onLaunchCli}
+        onImportMaterials={handleImportMaterials}
+        onLaunchResearch={(competitionId, title) =>
+          onLaunchCli(`研究：${title.slice(0, 18)}`, [
+            "research",
+            competitionId,
+          ])
+        }
         onOpenProduce={() => setProduceOpen(true)}
+        onReEnqueue={handleReEnqueue}
+        onSaveDecision={handleSaveDecision}
+        onSaveEdit={handleSaveEdit}
         onOpenJob={onOpenJob}
-        onNotify={onNotify}
       />
 
       <ProduceModal

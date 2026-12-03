@@ -1,24 +1,33 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Globe } from "lucide-react";
 import { bridgeCall } from "../../api/tauri";
 import { ModalDialog } from "../../components/ModalDialog";
+import { TabBar } from "../../components/ui";
+
+type ImportMode = "query" | "url" | "manual";
 
 interface ImportModalProps {
   open: boolean;
   onClose: () => void;
   onLaunchCli: (label: string, args: string[]) => Promise<unknown>;
   onNotify: (msg: string, tone?: "info" | "success" | "error") => void;
-  onAdded: () => Promise<void>;
+  onQueueChanged: () => Promise<void>;
 }
+
+const IMPORT_TABS = [
+  { id: "query" as const, label: "关键词搜索" },
+  { id: "url" as const, label: "导入公告网址" },
+  { id: "manual" as const, label: "手动入队" },
+];
 
 export function ImportModal({
   open,
   onClose,
   onLaunchCli,
   onNotify,
-  onAdded,
+  onQueueChanged,
 }: ImportModalProps) {
-  const [importMode, setImportMode] = useState<"query" | "url" | "manual">("query");
+  const [importMode, setImportMode] = useState<ImportMode>("query");
   const [scanQuery, setScanQuery] = useState("");
   const [scanUrl, setScanUrl] = useState("");
   const [scanUseBrowser, setScanUseBrowser] = useState(false);
@@ -26,7 +35,7 @@ export function ImportModal({
   const [manualTitle, setManualTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
@@ -35,7 +44,9 @@ export function ImportModal({
         if (scanQuery.trim()) args.push("--query", scanQuery.trim());
         onClose();
         await onLaunchCli(
-          scanQuery.trim() ? `搜索赛事：${scanQuery.trim()}` : "发现赛事 (scan)",
+          scanQuery.trim()
+            ? `搜索赛事：${scanQuery.trim()}`
+            : "发现赛事 (scan)",
           args,
         );
       } else if (importMode === "url") {
@@ -63,7 +74,7 @@ export function ImportModal({
         setScanUrl("");
         setManualTitle("");
         onNotify(`已加入队列：${res.title}`, "success");
-        await onAdded();
+        await onQueueChanged();
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err), "error");
@@ -80,34 +91,13 @@ export function ImportModal({
       subtitle="支持全网关键词检索、静态/无头浏览器解析公告及自动下载附件，或直接手动入队。"
       size="md"
     >
-      <div className="tablist" role="tablist" aria-label="导入方式">
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={importMode === "query"}
-          onClick={() => setImportMode("query")}
-        >
-          关键词搜索 (scan)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={importMode === "url"}
-          onClick={() => setImportMode("url")}
-        >
-          导入公告网址 (scan --url)
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="tab-btn"
-          aria-selected={importMode === "manual"}
-          onClick={() => setImportMode("manual")}
-        >
-          快速手动添加 (queue-add)
-        </button>
+      <div style={{ marginBlockEnd: 16 }}>
+        <TabBar
+          ariaLabel="导入方式"
+          items={IMPORT_TABS}
+          value={importMode}
+          onChange={setImportMode}
+        />
       </div>
 
       <form onSubmit={handleSubmit}>
@@ -132,7 +122,9 @@ export function ImportModal({
           <div className="form-grid">
             <div className="field field-full">
               <label htmlFor="scan-url">赛事公告网址</label>
-              <span className="field-hint">必须以 http:// 或 https:// 开头</span>
+              <span className="field-hint">
+                必须以 http:// 或 https:// 开头
+              </span>
               <input
                 id="scan-url"
                 type="url"
@@ -142,7 +134,9 @@ export function ImportModal({
                 onChange={(e) => setScanUrl(e.target.value)}
                 placeholder="https://..."
               />
-              <span className="error-msg">请输入合法的 http:// 或 https:// 网址</span>
+              <span className="error-msg">
+                请输入合法的 http:// 或 https:// 网址
+              </span>
             </div>
             <div className="field field-full">
               <label className="checkbox-row">
@@ -152,13 +146,16 @@ export function ImportModal({
                   onChange={(e) => setScanUseBrowser(e.target.checked)}
                 />
                 <span>
-                  <Globe size={13} /> 使用内置无头浏览器渲染动态页面并自动下载比赛附件（--browser）
+                  <Globe size={13} />{" "}
+                  使用内置无头浏览器渲染动态页面并自动下载比赛附件（--browser）
                 </span>
               </label>
             </div>
             {scanUseBrowser && (
               <div className="field field-full">
-                <label htmlFor="scan-profile">复用已保存浏览器登录会话（可选）</label>
+                <label htmlFor="scan-profile">
+                  复用已保存浏览器登录会话（可选）
+                </label>
                 <input
                   id="scan-profile"
                   className="input"
@@ -202,10 +199,18 @@ export function ImportModal({
         )}
 
         <div className="modal-actions-row" style={{ marginBlockStart: 18 }}>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onClose}
+          >
             取消
           </button>
-          <button type="submit" className="btn btn-primary" disabled={submitting}>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={submitting}
+          >
             {submitting ? "处理中…" : "确认执行"}
           </button>
         </div>

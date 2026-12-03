@@ -1,7 +1,7 @@
 node_modules/
 runtimes/
 dist/
-data/
+/data/
 bench-results/
 .env
 .env.*

@@ -1,56 +1,42 @@
-import { useState } from "react";
-import { bridgeCall } from "../../api/tauri";
+import { useState, type FormEvent } from "react";
 import { StatusBadge } from "../../components/StatusBadge";
+import { PasswordInput } from "../../components/ui";
 import type { DeliverySettings } from "../../types";
 
-interface SmtpTabProps {
+interface SmtpSettingsFormProps {
   deliveryCfg: DeliverySettings;
-  setDeliveryCfg: (next: DeliverySettings) => void;
   hasSmtpPass: boolean;
-  onReload: () => Promise<void>;
-  onNotify: (msg: string, tone?: "info" | "success" | "error") => void;
+  onChange: (next: DeliverySettings) => void;
+  onSave: (smtpPassword?: string) => Promise<void>;
 }
 
-export function SmtpTab({
+export function SmtpSettingsForm({
   deliveryCfg,
-  setDeliveryCfg,
   hasSmtpPass,
-  onReload,
-  onNotify,
-}: SmtpTabProps) {
+  onChange,
+  onSave,
+}: SmtpSettingsFormProps) {
   const [smtpPassword, setSmtpPassword] = useState("");
 
-  const handleSaveSmtp = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    try {
-      await bridgeCall("save_delivery", {
-        delivery: deliveryCfg,
-        smtpPassword: smtpPassword.trim() || undefined,
-      });
-      setSmtpPassword("");
-      onNotify("邮箱 SMTP 与交付设置已保存（授权码已安全写入 .env）", "success");
-      await onReload();
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : String(err), "error");
-    }
+    await onSave(smtpPassword.trim() || undefined);
+    setSmtpPassword("");
   };
 
   return (
-    <form className="panel" style={{ maxWidth: 760 }} onSubmit={handleSaveSmtp}>
+    <form className="panel" style={{ maxWidth: 760 }} onSubmit={handleSubmit}>
       <div className="panel-header">
         <div>
           <h2 className="panel-title">发件邮箱 (SMTP) 与默认交付策略</h2>
           <p className="panel-subtitle">
-            授权码/密码只会安全写入核心项目的 .env 文件，绝不会明文写入 config.json。
+            授权码/密码只会安全写入核心项目的 .env 文件，绝不会明文写入
+            config.json。
           </p>
         </div>
         <StatusBadge
           value={hasSmtpPass ? "passed" : "unverified"}
-          label={
-            hasSmtpPass
-              ? `已配置 ${deliveryCfg.email.passwordEnv}`
-              : `未设置 ${deliveryCfg.email.passwordEnv}`
-          }
+          label={hasSmtpPass ? "授权码已配置" : "未配置授权码"}
         />
       </div>
 
@@ -62,7 +48,7 @@ export function SmtpTab({
             className="input"
             value={deliveryCfg.email.host || ""}
             onChange={(e) =>
-              setDeliveryCfg({
+              onChange({
                 ...deliveryCfg,
                 email: { ...deliveryCfg.email, host: e.target.value },
               })
@@ -81,7 +67,7 @@ export function SmtpTab({
             value={deliveryCfg.email.port}
             onChange={(e) => {
               const port = Number(e.target.value) || 465;
-              setDeliveryCfg({
+              onChange({
                 ...deliveryCfg,
                 email: {
                   ...deliveryCfg.email,
@@ -100,7 +86,7 @@ export function SmtpTab({
             className="input"
             value={deliveryCfg.email.user || ""}
             onChange={(e) =>
-              setDeliveryCfg({
+              onChange({
                 ...deliveryCfg,
                 email: { ...deliveryCfg.email, user: e.target.value },
               })
@@ -115,23 +101,9 @@ export function SmtpTab({
             className="input"
             value={deliveryCfg.email.from || ""}
             onChange={(e) =>
-              setDeliveryCfg({
+              onChange({
                 ...deliveryCfg,
                 email: { ...deliveryCfg.email, from: e.target.value },
-              })
-            }
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="smtp-env">密码环境变量名</label>
-          <input
-            id="smtp-env"
-            className="input mono"
-            value={deliveryCfg.email.passwordEnv}
-            onChange={(e) =>
-              setDeliveryCfg({
-                ...deliveryCfg,
-                email: { ...deliveryCfg.email, passwordEnv: e.target.value },
               })
             }
           />
@@ -140,15 +112,16 @@ export function SmtpTab({
           <label htmlFor="smtp-pass">
             SMTP 授权码 / 密码（留空保持现有值不变）
           </label>
-          <input
+          <PasswordInput
             id="smtp-pass"
-            type="password"
-            className="input"
+            mono={false}
             value={smtpPassword}
-            onChange={(e) => setSmtpPassword(e.target.value)}
+            onChange={setSmtpPassword}
             placeholder={
               hasSmtpPass ? "••••••••（已配置，留空不修改）" : "输入授权码"
             }
+            showLabel="显示授权码"
+            hideLabel="隐藏授权码"
           />
         </div>
         <div className="field">
@@ -161,7 +134,7 @@ export function SmtpTab({
             className="input"
             value={deliveryCfg.email.maxAttachmentMb}
             onChange={(e) =>
-              setDeliveryCfg({
+              onChange({
                 ...deliveryCfg,
                 email: {
                   ...deliveryCfg.email,
@@ -178,7 +151,7 @@ export function SmtpTab({
             className="select"
             value={deliveryCfg.defaultChannel}
             onChange={(e) =>
-              setDeliveryCfg({
+              onChange({
                 ...deliveryCfg,
                 defaultChannel: e.target.value as "auto" | "email" | "browser",
               })
@@ -195,7 +168,7 @@ export function SmtpTab({
               type="checkbox"
               checked={deliveryCfg.email.secure}
               onChange={(e) =>
-                setDeliveryCfg({
+                onChange({
                   ...deliveryCfg,
                   email: { ...deliveryCfg.email, secure: e.target.checked },
                 })
@@ -208,7 +181,7 @@ export function SmtpTab({
               type="checkbox"
               checked={deliveryCfg.confirmBeforeSubmit}
               onChange={(e) =>
-                setDeliveryCfg({
+                onChange({
                   ...deliveryCfg,
                   confirmBeforeSubmit: e.target.checked,
                 })
