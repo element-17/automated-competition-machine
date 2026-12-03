@@ -9,26 +9,26 @@ import {
   saveBrowserConfig,
   saveDeliveryConfig,
   type AppConfig,
-} from "./core/config.js";
-import { saveEnvKey } from "./agents/models.js";
-import { OfficialGateway } from "./core/gateway.js";
-import type { Store } from "./core/store.js";
+} from "../core/config.js";
+import { saveEnvKey } from "../agents/models.js";
+import { OfficialGateway } from "../core/gateway.js";
+import type { Store } from "../core/store.js";
 import {
   BrowserSessionStore,
   openInteractiveLogin,
   createGatewayBrowserAdapter,
-} from "./browser/index.js";
+} from "../browser/index.js";
 import {
   exploreCompetitionWithBrowser,
   fetchDocumentWithBrowser,
   ingestDownloadedAttachments,
-} from "./competition/browser-fetcher.js";
-import { normalizeUrl } from "./competition/sources.js";
+} from "../competition/browser-fetcher.js";
+import { normalizeUrl } from "../competition/sources.js";
 import {
   createDefaultDeliveryRegistry,
   detectSubmissionTargets,
   resolveJobDeliverableFiles,
-} from "./delivery/index.js";
+} from "../delivery/index.js";
 
 const cancelled = (v: unknown): v is symbol => p.isCancel(v);
 const httpUrl = (v?: string) => {
